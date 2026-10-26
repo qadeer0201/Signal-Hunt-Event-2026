@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0a0b09">
+  <link rel="icon" type="image/webp" href="/assets/signal-hunt-logo.webp">
   <title>Signal Hunt — Organizer Dashboard</title>
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/components.css">
@@ -46,6 +47,27 @@
     [hidden]{display:none!important}
     @media(max-width:680px){.host-panel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.host-form-grid{grid-template-columns:1fr}.host-form-field.full{grid-column:auto}#form-team .host-form-grid{grid-template-columns:1fr}.host-panel-heading{align-items:flex-start}}
     @media(max-width:390px){.host-panel-grid{grid-template-columns:1fr 1fr}.host-team-card{padding:11px}.host-team-header{align-items:flex-start}}
+    .host-shell{width:min(100% - 28px,1180px);padding:18px 0 48px}
+    .host-flow-panel,.host-status-panel,.host-summary-card,.host-team-card{min-width:0}
+    .host-flow-panel{overflow:hidden}
+    .host-panel-heading{align-items:flex-start}
+    .host-panel-heading>div{min-width:0}
+    .host-panel-heading .host-action-message{max-width:78ch;line-height:1.55;overflow-wrap:anywhere}
+    .host-form-grid{column-gap:14px;row-gap:14px;align-items:end}
+    .host-form-field{min-width:0;gap:7px}
+    .host-form-field>button{width:100%;max-width:340px;align-self:flex-start}
+    .host-form-field.full>button{max-width:none}
+    .host-form-field input,.host-form-field select,.host-form-field textarea{box-sizing:border-box}
+    .host-action-message,.host-note,.host-route-status{max-width:100%;overflow-wrap:anywhere;line-height:1.55}
+    .host-panel-grid{align-items:stretch}
+    .host-level-list li{min-width:0}
+    .host-log-table{min-width:680px}
+    #route-random-preview,#team-csv-preview-table,#route-csv-preview-table{max-width:100%;overflow-x:auto}
+    .host-team-card>div[style*="display:flex"]{align-items:flex-start}
+    .host-team-actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin-top:4px}
+    .host-team-actions .btn{width:auto;max-width:100%;white-space:normal}
+    @media(max-width:680px){.host-shell{width:min(100% - 20px,600px);padding-top:10px}.host-flow-panel{padding:12px}.host-form-grid{grid-template-columns:1fr}.host-form-field.full{grid-column:auto}.host-panel-heading{align-items:flex-start}.host-panel-heading h2{font-size:1.05rem}.host-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.host-actions{grid-template-columns:1fr 1fr}.host-status-top{align-items:flex-start}}
+    @media(max-width:390px){.host-actions,.host-summary-grid{grid-template-columns:1fr}.host-status-top{flex-direction:column}.host-team-header{align-items:flex-start}.host-panel-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
   </style>
 </head>
 <body>
@@ -64,15 +86,15 @@
     <section class="host-status-panel paper-card" aria-live="polite">
       <div class="host-status-top"><div><p class="section-kicker">EVENT STATUS</p><h2 id="host-status-title">STATUS: AWAITING THE SIGNAL</h2></div><span id="host-status-badge" class="host-status-badge">STANDBY</span></div>
       <p id="host-status-description">Authenticate to configure the event.</p>
-      <label for="host-admin-password" class="field-label">ORGANIZER PASSWORD</label>
-      <input id="host-admin-password" type="password" autocomplete="current-password" placeholder="Enter organizer password...">
       <div class="host-actions">
         <button id="host-start-button" class="btn btn-primary btn-wide" type="button">START CHALLENGE →</button>
         <button id="host-reset-button" class="btn btn-secondary btn-wide" type="button">PAUSE GAME</button>
         <button id="host-finish-button" class="btn btn-secondary btn-wide" type="button">FINISH GAME</button>
-        <button id="host-rearm-button" class="btn btn-danger btn-wide" type="button">RESET / RE-ARM</button>
+        <button id="host-rearm-button" class="btn btn-secondary btn-wide" type="button">RESET GAME PROGRESS</button>
+        <button id="host-event-reset-button" class="btn btn-danger btn-wide" type="button">RESET EVENT SETUP</button>
       </div>
-      <p id="host-action-message" class="host-action-message" role="status" aria-live="polite">Enter the organizer password to load team telemetry and controls.</p>
+      <p id="host-action-message" class="host-action-message" role="status" aria-live="polite">Organizer session loading…</p>
+      <button id="host-logout-button" type="button" class="btn btn-secondary btn-compact">SIGN OUT</button>
     </section>
 
     <section class="host-summary-grid" aria-label="Live event summary">
@@ -82,7 +104,7 @@
 
     <section class="host-flow-panel">
       <div class="host-panel-heading"><div><p class="section-kicker">ORGANIZER SETUP</p><h2>TEAM &amp; ACCESS CODE SETUP</h2></div></div>
-      <p id="event-profile-note" class="host-action-message">Loading event profile…</p>
+      <p id="event-profile-note" class="host-action-message">One event setup · 1–10 teams · 1–5 members per team.</p>
       <form id="form-team" class="host-form-grid">
         <div class="host-form-field"><label class="field-label" for="team-name">TEAM NAME</label><input id="team-name" class="text-input" type="text" minlength="2" maxlength="60" placeholder="e.g. Red Racers" required></div>
         <div class="host-form-field"><label class="field-label" for="team-colour-select">TEAM COLOUR</label><select id="team-colour-select" class="text-input" required></select></div>
@@ -90,8 +112,9 @@
         <div class="host-form-field"><label class="field-label" for="team-access-code">CUSTOM TEAM LOGIN CODE</label><input id="team-access-code" class="text-input" type="text" minlength="8" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{7,31}" autocomplete="off" placeholder="Unique 8+ character code you choose" required></div>
         <div class="host-form-field full"><button id="btn-create-team" class="btn btn-primary btn-wide" type="submit">CREATE TEAM</button><p class="host-note">Choose a unique, hard-to-guess code of 8–32 letters, numbers, hyphens or underscores. Avoid predictable team names or colour-only codes. The backend stores only a hash. Keep your organizer sheet secure; do not reuse codes that were shared previously.</p></div>
       </form>
-      <p id="team-action-message" class="host-action-message" role="status" aria-live="polite">Enter the organizer password above to create teams.</p>
+      <p id="team-action-message" class="host-action-message" role="status" aria-live="polite">Organizer session required.</p>
       <div id="team-created-panel" hidden style="border:1px solid var(--lime);border-radius:8px;padding:12px;margin-top:10px;background:#151a0f"><strong style="display:block;color:var(--lime);margin-bottom:6px">TEAM CREATED — SAVE ITS CODE</strong><p style="margin:0 0 8px;color:var(--text);font-size:.8rem">This is the code you entered. Share it privately only with members of this team.</p><code id="team-created-code" style="display:block;overflow-wrap:anywhere;padding:10px;background:#090b07;color:var(--lime);font-size:1rem"></code><button id="btn-copy-team-code" type="button" class="btn btn-secondary btn-compact" style="margin-top:8px">COPY TEAM CODE</button></div>
+      <div class="host-form-grid" style="margin-top:12px"><div class="host-form-field"><button id="team-csv-template" type="button" class="btn btn-secondary">DOWNLOAD TEAM CSV TEMPLATE</button></div><div class="host-form-field"><label class="field-label" for="team-csv-file">UPLOAD TEAM CSV</label><input id="team-csv-file" class="text-input" type="file" accept=".csv,text/csv"></div><div class="host-form-field"><button id="team-csv-preview" type="button" class="btn btn-secondary">PREVIEW IMPORT</button><button id="team-csv-confirm" type="button" class="btn btn-primary" disabled>CONFIRM IMPORT</button></div></div><div id="team-csv-feedback" class="host-action-message" role="status" aria-live="polite"></div><div id="team-csv-preview-table"></div>
     </section>
 
     <section>
@@ -119,11 +142,20 @@
         <div class="host-form-field full"><p id="route-puzzle-note" class="host-note">Puzzle type is set by level. Assign each team all four internal station markers A, B, C and D exactly once.</p><button id="btn-save-team-level" class="btn btn-primary btn-wide" type="submit">SAVE TEAM LEVEL SETUP</button></div>
       </form>
       <p id="route-action-message" class="host-action-message" role="status" aria-live="polite"></p>
+      <p id="route-save-status" class="host-route-status" role="status" aria-live="polite">Saved state will appear here.</p>
+      <div class="host-form-grid" style="margin:12px 0"><div class="host-form-field"><button id="route-csv-template" type="button" class="btn btn-secondary">DOWNLOAD ROUTE CSV TEMPLATE</button><button id="route-csv-export" type="button" class="btn btn-secondary">EXPORT ROUTE MATRIX</button></div><div class="host-form-field"><label class="field-label" for="route-csv-file">UPLOAD ROUTE CSV</label><input id="route-csv-file" class="text-input" type="file" accept=".csv,text/csv"></div><div class="host-form-field"><button id="route-csv-preview" type="button" class="btn btn-secondary">PREVIEW IMPORT</button><button id="route-csv-confirm" type="button" class="btn btn-primary" disabled>CONFIRM IMPORT</button></div></div><div id="route-csv-feedback" class="host-action-message" role="status" aria-live="polite"></div><div id="route-csv-preview-table"></div>
+      <div class="host-flow-panel" style="margin-top:14px"><h3>Balanced Random A/B/C/D Routes</h3><p class="host-note">Generates a preview using station identifiers A, B, C and D. Confirming replaces saved station assignments while preserving envelope verification codes and organizer notes.</p><button id="route-random-generate" type="button" class="btn btn-secondary">GENERATE BALANCED RANDOM ROUTES</button><button id="route-random-regenerate" type="button" class="btn btn-secondary" disabled>REGENERATE PREVIEW</button><button id="route-random-confirm" type="button" class="btn btn-primary" disabled>CONFIRM AND SAVE</button><div id="route-random-preview" style="overflow-x:auto"></div><p id="route-random-feedback" class="host-action-message" role="status" aria-live="polite"></p></div>
       <div id="host-riddles-container" class="host-riddles-container"><p class="host-note">Authenticate to view route setup.</p></div>
     </section>
 
     <section class="host-flow-panel">
       <div class="host-panel-heading"><div><p class="section-kicker">AUDIT LOG</p><h2>LIVE ACTIVITY &amp; SECURITY EVENTS</h2></div><span id="log-count-badge" class="section-id">0 EVENTS</span></div>
+      <div class="host-form-grid" style="align-items:end;margin-top:10px">
+        <label class="host-form-field">FILTER TEAM<select id="audit-team-filter" class="text-input"><option value="">All teams</option></select></label>
+        <label class="host-form-field">FILTER EVENT TYPE<input id="audit-kind-filter" class="text-input" type="search" maxlength="50" placeholder="e.g. team_auth_failed"></label>
+        <div class="host-form-field"><button id="audit-filter-button" type="button" class="btn btn-secondary">APPLY FILTER</button></div>
+        <div class="host-form-field" style="display:flex;flex-direction:row;align-items:center;gap:8px"><button id="audit-prev" type="button" class="btn btn-secondary">← NEWER</button><span id="audit-page-label" class="host-note">Page 1</span><button id="audit-next" type="button" class="btn btn-secondary">OLDER →</button></div>
+      </div>
       <div style="overflow-x:auto"><table class="host-log-table"><thead><tr><th>TIME</th><th>TEAM</th><th>EVENT</th><th>DETAILS</th></tr></thead><tbody id="host-log-tbody"><tr><td colspan="4" style="color:var(--muted);text-align:center">No activity recorded yet.</td></tr></tbody></table></div>
     </section>
     <footer class="host-footer"><p><strong>Organizer note:</strong> level completion is tracked by the server; physical volunteers determine the official finish order at Rooms 7 &amp; 8. This dashboard does not award points or select a winner.</p></footer>
@@ -131,7 +163,13 @@
 
   <div id="modal-rearm" class="host-modal-overlay" hidden><div class="host-modal-box" style="border-color:#c93636"><h3 style="color:#ff6b6b">CONFIRM EVENT RE-ARM</h3><p>This resets level progress, level timers and eliminations while preserving teams, access codes, routes and riddle notes.</p><label class="field-label">Type <strong>RESET_SIGNAL_HUNT</strong> to confirm:</label><input type="text" id="rearm-confirm-input" class="text-input" placeholder="RESET_SIGNAL_HUNT" autocomplete="off"><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px"><button type="button" id="btn-cancel-rearm" class="btn btn-secondary btn-compact">CANCEL</button><button type="button" id="btn-confirm-rearm" class="btn btn-danger btn-compact">RESET &amp; RE-ARM</button></div></div></div>
 
-  <script src="js/data.js"></script>
-  <script src="js/host.js"></script>
+  <div id="modal-event-reset" class="host-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="event-reset-title" hidden><div class="host-modal-box" style="border-color:#c93636"><h3 id="event-reset-title" style="color:#ff6b6b">RESET ALL EVENT SETUP?</h3><p>This removes all teams, route assignments, envelope codes, participant registrations, progress and event activity from the current database. First it creates and verifies a recoverable backup outside the public website folder. Your organizer password and app settings are retained. The action is unavailable while the game is active or paused.</p><label class="field-label" for="event-reset-confirm-input">Type <strong>RESET EVENT</strong> to continue:</label><input type="text" id="event-reset-confirm-input" class="text-input" autocomplete="off"><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px"><button type="button" id="btn-cancel-event-reset" class="btn btn-secondary btn-compact">CANCEL</button><button type="button" id="btn-confirm-event-reset" class="btn btn-danger btn-compact">BACK UP &amp; RESET</button></div><p id="event-reset-feedback" role="status" aria-live="polite"></p></div></div>
+
+  <div id="modal-game-confirm" class="host-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="game-confirm-title" hidden><div class="host-modal-box"><h3 id="game-confirm-title">CONFIRM GAME ACTION</h3><p id="game-confirm-description"></p><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px"><button type="button" id="btn-cancel-game-action" class="btn btn-secondary btn-compact">CANCEL</button><button type="button" id="btn-confirm-game-action" class="btn btn-primary btn-compact">CONFIRM</button></div></div></div>
+
+  <div id="modal-edit-team" class="host-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="edit-team-title" hidden><form id="form-edit-team" class="host-modal-box"><h3 id="edit-team-title">EDIT TEAM DETAILS</h3><p>Changes apply to this team only. Its login code, routes, notes, progress and audit history stay with it.</p><label class="field-label" for="edit-team-name">TEAM NAME</label><input id="edit-team-name" class="text-input" minlength="2" maxlength="60" required><label class="field-label" for="edit-team-colour">TEAM COLOUR</label><select id="edit-team-colour" class="text-input" required></select><label class="field-label" for="edit-team-size">TEAM MEMBER LIMIT</label><select id="edit-team-size" class="text-input"><option value="1">1 member</option><option value="2">2 members</option><option value="3">3 members</option><option value="4">4 members</option><option value="5">5 members</option></select><p id="edit-team-feedback" role="status" aria-live="polite"></p><div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" id="btn-cancel-edit-team" class="btn btn-secondary btn-compact">CANCEL</button><button type="submit" id="btn-save-edit-team" class="btn btn-primary btn-compact">SAVE TEAM DETAILS</button></div></form></div>
+
+  <script src="js/data.js?v=organizer-restore-20261027"></script>
+  <script src="js/host.js?v=organizer-restore-20261027"></script>
 </body>
 </html>

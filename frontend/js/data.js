@@ -1,4 +1,4 @@
-/* Signal Hunt: display palette and content for a configurable 1–10-team event. */
+/* Signal Hunt: one event website, with an organizer-configured team roster. */
 window.SignalHuntData = {
   event: {
     name: "Signal Hunt",
@@ -7,18 +7,18 @@ window.SignalHuntData = {
     plannedEventMinutes: 120
   },
 
-  // Display palette. Backend event profile determines which colours are enabled.
+  // Display palette; only colours assigned to registered teams appear at participant login.
   teams: [
-    { id: "black", name: "Black", color: "#171717", icon: "◆", active: true },
-    { id: "red", name: "Red", color: "#c93636", icon: "⚑", active: true },
-    { id: "navy", name: "Navy Blue", color: "#233e65", icon: "◈", active: true },
-    { id: "yellow", name: "Yellow", color: "#e6c83d", icon: "✦", active: true },
-    { id: "orange", name: "Orange", color: "#e87832", icon: "ϟ", active: false },
-    { id: "green", name: "Green", color: "#26794b", icon: "❖", active: false },
-    { id: "purple", name: "Purple", color: "#743bb0", icon: "✧", active: false },
-    { id: "grey", name: "Grey", color: "#91949a", icon: "⬡", active: false },
-    { id: "brown", name: "Brown", color: "#75472e", icon: "⌘", active: false },
-    { id: "peach", name: "Peach", color: "#e9a08d", icon: "◉", active: false }
+    { id: "red", name: "Red", color: "#c93636", icon: "⚑" },
+    { id: "blue", name: "Blue", color: "#233e65", icon: "◈" },
+    { id: "green", name: "Green", color: "#26794b", icon: "❖" },
+    { id: "yellow", name: "Yellow", color: "#e6c83d", icon: "✦" },
+    { id: "orange", name: "Orange", color: "#e87832", icon: "ϟ" },
+    { id: "purple", name: "Purple", color: "#743bb0", icon: "✧" },
+    { id: "cyan", name: "Cyan", color: "#20aeb9", icon: "⬡" },
+    { id: "white", name: "White", color: "#f1f0e7", icon: "◇" },
+    { id: "silver", name: "Silver", color: "#aeb4be", icon: "⌘" },
+    { id: "gold", name: "Gold", color: "#c79b25", icon: "◉" }
   ],
 
   stations: [
@@ -62,9 +62,9 @@ window.SignalHuntData = {
     "Do not tamper with physical clues or other teams' envelopes.",
     "Do not use outside assistance or unauthorized AI tools.",
     "Stay within organizer-approved campus areas and follow volunteer directions.",
-    "The first browser Back attempt triggers one warning; the next detected attempt eliminates the team.",
-    "Exiting required fullscreen mode triggers elimination. Ask the organizer for reinstatement if necessary; elapsed time is not restored.",
-    "An eliminated team's level timer keeps running. Reinstatement does not restore time.",
+    "Stay in browser fullscreen during active gameplay. A detected fullscreen exit eliminates the team; ask the organizer for reinstatement.",
+    "An eliminated team's level timer keeps running. Reinstatement does not reset or refund elapsed time.",
+    "Use in-app navigation between Home, Mission, Knowledge, Campus Map, Rules and Security.",
     "Do not share team login codes or envelope verification codes with other teams.",
     "Return to Rooms 7 & 8 with the final envelope. A physical volunteer verifies finish order."
   ],
@@ -95,7 +95,7 @@ window.SignalHuntData = {
 
 window.SignalHuntState = {
   currentTeam: null,
-  teamCode: null,
+  participantAuthenticated: false,
   deviceId: null,
   currentPage: "home",
   currentLevel: 1,
