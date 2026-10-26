@@ -14,8 +14,9 @@ from email.parser import BytesParser
 import os
 import re
 import secrets
+import json
+import psycopg
 import sqlite3
-import shutil
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -67,10 +68,131 @@ def get_frontend_dir() -> Path:
 FRONTEND = get_frontend_dir()
 
 
-def get_db_path() -> Path:
-    path = Path(os.getenv("DATABASE_PATH", str(BASE.parent / "data" / "signal-hunt.db"))).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return path
+class DatabaseRow(dict):
+    """Mapping row that also supports SQLite-style numeric indexing."""
+    def __init__(self, columns, values):
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+class DatabaseCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def _row(self, values):
+        if values is None:
+            return None
+        columns = [getattr(column, "name", column[0]) for column in (self._cursor.description or [])]
+        return DatabaseRow(columns, values)
+
+    def fetchone(self):
+        return self._row(self._cursor.fetchone())
+
+    def fetchall(self):
+        return [self._row(row) for row in self._cursor.fetchall()]
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+    def __iter__(self):
+        for row in self._cursor:
+            yield self._row(row)
+
+
+class DatabaseConnection:
+    """Small compatibility layer for the existing SQL, backed by PostgreSQL."""
+    def __init__(self, connection, dialect):
+        self._connection = connection
+        self._dialect = dialect
+
+    def _translate(self, sql):
+        statement = sql.strip()
+        if self._dialect == "sqlite":
+            return statement
+        if statement.upper() == "BEGIN IMMEDIATE":
+            # Serialize game-critical writes (team limits, submissions, and violations).
+            return "SELECT pg_advisory_xact_lock(731905261)"
+
+        table_info = re.fullmatch(r"PRAGMA\s+table_info\((\w+)\)", statement, flags=re.IGNORECASE)
+        if table_info:
+            return ("SELECT column_name AS name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = %s "
+                    "ORDER BY ordinal_position"), (table_info.group(1),)
+
+        ignore_insert = re.match(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", statement, flags=re.IGNORECASE)
+        if ignore_insert:
+            statement = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", statement, flags=re.IGNORECASE)
+            statement = statement.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+
+        statement = re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "SERIAL PRIMARY KEY", statement, flags=re.IGNORECASE)
+        statement = statement.replace("?", "%s")
+        return statement
+
+    def execute(self, sql, params=None):
+        translated = self._translate(sql)
+        if isinstance(translated, tuple):
+            statement, translated_params = translated
+        else:
+            statement, translated_params = translated, params
+        cursor = self._connection.cursor()
+        if translated_params is None:
+            cursor.execute(statement)
+        else:
+            cursor.execute(statement, translated_params)
+        return DatabaseCursor(cursor)
+
+    def executescript(self, script):
+        # The schema script contains independent statements and no semicolons in string literals.
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+    def commit(self):
+        self._connection.commit()
+
+    def rollback(self):
+        self._connection.rollback()
+
+    def close(self):
+        self._connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                self._connection.commit()
+            else:
+                self._connection.rollback()
+        finally:
+            self._connection.close()
+        return False
+
+
+def connect() -> DatabaseConnection:
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        if database_url.startswith("postgres://"):
+            database_url = "postgresql://" + database_url[len("postgres://"):]
+        return DatabaseConnection(psycopg.connect(database_url, connect_timeout=10), "postgres")
+
+    # Keep local development compatible with the existing SQLite setup.
+    db_path = Path(os.getenv("DATABASE_PATH", str(BASE.parent / "data" / "signal-hunt.db"))).expanduser()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(db_path, timeout=20, check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA busy_timeout=10000")
+    connection.execute("PRAGMA synchronous=NORMAL")
+    connection.execute("PRAGMA foreign_keys=ON")
+    return DatabaseConnection(connection, "sqlite")
 
 
 def get_admin_password() -> str:
@@ -162,10 +284,28 @@ _LOOKUP_KEY: Optional[bytes] = None
 
 
 def get_lookup_key() -> bytes:
+    """Use a stable environment secret in hosted mode; retain a local key file for SQLite development."""
     global _LOOKUP_KEY
     if _LOOKUP_KEY is not None:
         return _LOOKUP_KEY
-    db_path = get_db_path()
+
+    configured = os.getenv("LOOKUP_KEY", "").strip()
+    if configured:
+        try:
+            key = bytes.fromhex(configured)
+        except ValueError as exc:
+            raise RuntimeError("LOOKUP_KEY must be a 64-character hexadecimal secret.") from exc
+        if len(key) != 32:
+            raise RuntimeError("LOOKUP_KEY must decode to exactly 32 bytes (64 hexadecimal characters).")
+        _LOOKUP_KEY = key
+        return key
+
+    if os.getenv("DATABASE_URL", "").strip():
+        raise RuntimeError("LOOKUP_KEY is required in hosted PostgreSQL mode. Set a stable 64-character hexadecimal secret.")
+
+    # Local SQLite mode: reuse the key beside the local database, as the original project did.
+    db_path = Path(os.getenv("DATABASE_PATH", str(BASE.parent / "data" / "signal-hunt.db"))).expanduser()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     key_path = Path(str(db_path) + ".lookup-key")
     if key_path.exists():
         key = key_path.read_bytes()
@@ -219,21 +359,11 @@ def answer_normalize(value: str) -> str:
     return " ".join((value or "").strip().casefold().split())
 
 
-def log(c: sqlite3.Connection, team_id: Optional[int], kind: str, details: str = "") -> None:
+def log(c: DatabaseConnection, team_id: Optional[int], kind: str, details: str = "") -> None:
     c.execute(
         "INSERT INTO events(team_id, kind, details, created_at) VALUES(?,?,?,?)",
         (team_id, kind[:50], details[:250], now()),
     )
-
-
-def connect() -> sqlite3.Connection:
-    c = sqlite3.connect(get_db_path(), timeout=20, check_same_thread=False)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA busy_timeout=10000")
-    c.execute("PRAGMA synchronous=NORMAL")
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
 
 
 def init_db() -> None:
@@ -392,7 +522,7 @@ def log_event(kind: str, details: str, request: Optional[Request] = None) -> Non
     try:
         with connect() as c:
             log(c, None, kind, f"{details} (client {request_ip(request)})" if request else details)
-    except sqlite3.Error:
+    except (psycopg.Error, sqlite3.Error):
         pass
 
 
@@ -400,7 +530,7 @@ def request_ip(request: Optional[Request]) -> str:
     return request.client.host if request and request.client else "global"
 
 
-def get_team_by_code(c: sqlite3.Connection, value: str) -> Optional[sqlite3.Row]:
+def get_team_by_code(c: DatabaseConnection, value: str) -> Optional[DatabaseRow]:
     if not value or len(value) > 100:
         return None
     row = c.execute("SELECT * FROM teams WHERE code_lookup_hash=?", (code_lookup_hash(value),)).fetchone()
@@ -417,7 +547,7 @@ def get_team_by_code(c: sqlite3.Connection, value: str) -> Optional[sqlite3.Row]
     return None
 
 
-def code_exists(c: sqlite3.Connection, value: str, exclude_team: Optional[int] = None, exclude_level: Optional[tuple[int, int]] = None) -> bool:
+def code_exists(c: DatabaseConnection, value: str, exclude_team: Optional[int] = None, exclude_level: Optional[tuple[int, int]] = None) -> bool:
     fingerprint = code_lookup_hash(value)
     team = c.execute("SELECT id,code_hash FROM teams WHERE code_lookup_hash=?", (fingerprint,)).fetchone()
     if not team:
@@ -430,7 +560,7 @@ def code_exists(c: sqlite3.Connection, value: str, exclude_team: Optional[int] =
     return bool(level and exclude_level != (level["team_id"], level["level"]) and verify_secret_code(value, level["envelope_code_hash"]))
 
 
-def require_registered_device(c: sqlite3.Connection, team_id: int, device_id: Optional[str]) -> None:
+def require_registered_device(c: DatabaseConnection, team_id: int, device_id: Optional[str]) -> None:
     """Ensure gameplay/violation calls originate from a device registered at login."""
     if not device_id or len(device_id) > 100:
         raise HTTPException(401, "Registered device session required. Log in on this device again.")
@@ -460,12 +590,12 @@ def revoke_participant_sessions(team_id: int) -> None:
 
 def resolve_participant(
     request: Request,
-    c: sqlite3.Connection,
+    c: DatabaseConnection,
     *,
     code: Optional[str] = None,
     device_id: Optional[str] = None,
     require_csrf: bool = False,
-) -> tuple[sqlite3.Row, str]:
+) -> tuple[DatabaseRow, str]:
     token = request.cookies.get(PARTICIPANT_COOKIE, "")
     if token:
         key = hashlib.sha256(token.encode()).hexdigest()
@@ -489,18 +619,18 @@ def resolve_participant(
     raise HTTPException(401, "Participant authentication required. Log in with the team code.")
 
 
-def get_game_state(c: sqlite3.Connection) -> dict:
+def get_game_state(c: DatabaseConnection) -> dict:
     row = c.execute("SELECT status,started_at,paused_at FROM game_state WHERE id=1").fetchone()
     if not row:
         return {"status": "waiting", "started_at": None, "paused_at": None}
     return {"status": row["status"], "started_at": row["started_at"], "paused_at": row["paused_at"]}
 
 
-def get_level_settings(c: sqlite3.Connection) -> list[dict]:
+def get_level_settings(c: DatabaseConnection) -> list[dict]:
     return [dict(row) for row in c.execute("SELECT level,puzzle_type,duration_minutes FROM level_settings ORDER BY level").fetchall()]
 
 
-def get_progress(c: sqlite3.Connection, team_id: int, state: Optional[dict] = None) -> dict:
+def get_progress(c: DatabaseConnection, team_id: int, state: Optional[dict] = None) -> dict:
     state = state or get_game_state(c)
     settings = {int(row["level"]): dict(row) for row in c.execute("SELECT * FROM level_settings").fetchall()}
     rows = {int(row["level"]): dict(row) for row in c.execute("SELECT * FROM team_levels WHERE team_id=?", (team_id,)).fetchall()}
@@ -532,7 +662,7 @@ def get_progress(c: sqlite3.Connection, team_id: int, state: Optional[dict] = No
     }
 
 
-def public_state(c: sqlite3.Connection) -> dict:
+def public_state(c: DatabaseConnection) -> dict:
     state = get_game_state(c)
     settings = get_level_settings(c)
     return {
@@ -543,7 +673,7 @@ def public_state(c: sqlite3.Connection) -> dict:
     }
 
 
-def public_config(c: Optional[sqlite3.Connection] = None) -> dict:
+def public_config(c: Optional[DatabaseConnection] = None) -> dict:
     durations = get_level_settings(c) if c else [
         {"level": level, "puzzle_type": spec["puzzle_type"], "duration_minutes": spec["default_minutes"]}
         for level, spec in LEVELS.items()
@@ -884,7 +1014,7 @@ def status():
         return public_state(c)
 
 
-def require_game_waiting_or_finished(c: sqlite3.Connection) -> None:
+def require_game_waiting_or_finished(c: DatabaseConnection) -> None:
     status_value = get_game_state(c)["status"]
     if status_value not in {"waiting", "finished"}:
         raise HTTPException(409, "Pause and re-arm the event before changing team routes or station contents.")
@@ -907,12 +1037,12 @@ def create_team(data: TeamCreate, request: Request):
             raise HTTPException(409, "That team access code is already in use. Choose a different code.")
         try:
             cur = c.execute(
-                "INSERT INTO teams(name,colour,team_size,code_hash,code_lookup_hash,created_at) VALUES(?,?,?,?,?,?)",
+                "INSERT INTO teams(name,colour,team_size,code_hash,code_lookup_hash,created_at) VALUES(?,?,?,?,?,?) RETURNING id",
                 (data.name, colour, data.team_size, digest, code_lookup_hash(data.code), now()),
             )
-        except sqlite3.IntegrityError as exc:
+        except (psycopg.IntegrityError, sqlite3.IntegrityError) as exc:
             raise HTTPException(409, "Team name or colour is already assigned.") from exc
-        team_id = int(cur.lastrowid)
+        team_id = int(cur.fetchone()["id"])
         log(c, team_id, "team_created", f"Organizer created team {data.name} ({colour}), team size {data.team_size}")
         return {"id": team_id, "name": data.name, "colour": colour, "team_size": data.team_size, "message": "Team created. The organizer-entered code was stored as a hash."}
 
@@ -933,7 +1063,7 @@ def edit_team(team_id: int, data: TeamUpdate, request: Request):
             raise HTTPException(409, "That colour is already assigned to another team.")
         try:
             c.execute("UPDATE teams SET name=?,colour=?,team_size=? WHERE id=?", (data.name, data.colour, data.team_size, team_id))
-        except sqlite3.IntegrityError as exc:
+        except (psycopg.IntegrityError, sqlite3.IntegrityError) as exc:
             raise HTTPException(409, "That team name is already assigned.") from exc
         revoke_participant_sessions(team_id)
         log(c, team_id, "team_details_updated", "Organizer updated this team's name, colour or size.")
@@ -1149,11 +1279,11 @@ def violation(data: Violation, request: Request):
         return {"warning": False, "eliminated": True, "message": "Second browser Back attempt detected. Your team has been eliminated."}
 
 
-def current_level_station_map(c: sqlite3.Connection, team_id: int) -> dict[int, dict]:
+def current_level_station_map(c: DatabaseConnection, team_id: int) -> dict[int, dict]:
     return {int(row["level"]): dict(row) for row in c.execute("SELECT * FROM team_levels WHERE team_id=? ORDER BY level", (team_id,)).fetchall()}
 
 
-def team_overview(c: sqlite3.Connection, team: sqlite3.Row, state: dict) -> dict:
+def team_overview(c: DatabaseConnection, team: DatabaseRow, state: dict) -> dict:
     team_id = int(team["id"])
     progress = get_progress(c, team_id, state)
     levels = current_level_station_map(c, team_id)
@@ -1280,7 +1410,7 @@ async def confirm_team_import(request: Request):
             except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 3 to 5.")
             if len(name) < 2 or len(name) > 60 or colour not in {item["id"] for item in TEAM_PALETTE} or size not in range(3,6) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: invalid team record.")
             lookup = code_lookup_hash(code)
-            if name.casefold() in names or colour in colours or lookup in codes or c.execute("SELECT 1 FROM teams WHERE name=? COLLATE NOCASE OR colour=? OR code_lookup_hash=?", (name, colour, lookup)).fetchone() or code_exists(c, code): raise HTTPException(409, f"CSV row {line}: name, colour or access code conflicts with existing data.")
+            if name.casefold() in names or colour in colours or lookup in codes or c.execute("SELECT 1 FROM teams WHERE lower(name)=lower(?) OR colour=? OR code_lookup_hash=?", (name, colour, lookup)).fetchone() or code_exists(c, code): raise HTTPException(409, f"CSV row {line}: name, colour or access code conflicts with existing data.")
             names.add(name.casefold()); colours.add(colour); codes.add(lookup); prepared.append((name, colour, size, code, lookup))
         for name, colour, size, code, lookup in prepared:
             c.execute("INSERT INTO teams(name,colour,team_size,code_hash,code_lookup_hash,created_at) VALUES(?,?,?,?,?,?)", (name, colour, size, hash_secret_code(code), lookup, now()))
@@ -1288,7 +1418,7 @@ async def confirm_team_import(request: Request):
     return {"imported": len(rows)}
 
 
-def validate_route_matrix(rows: list[dict[str, str]], c: sqlite3.Connection) -> list[tuple[int, int, str, str, str]]:
+def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> list[tuple[int, int, str, str, str]]:
     teams = {row["name"].casefold(): row for row in c.execute("SELECT id,name,colour FROM teams")}
     if len(teams) < 4 or len(rows) != len(teams): raise HTTPException(422, "Route CSV must contain exactly one row for every active team (at least four teams are required).")
     prepared, seen_teams, seen_codes = [], set(), set()
@@ -1492,7 +1622,7 @@ def update_level_settings(level: int, data: LevelSettingUpdate, request: Request
         return {"level": level, "puzzle_type": LEVELS[level]["puzzle_type"], "duration_minutes": data.duration_minutes}
 
 
-def freeze_active_level_timers(c: sqlite3.Connection) -> None:
+def freeze_active_level_timers(c: DatabaseConnection) -> None:
     stamp = now()
     rows = c.execute("SELECT id,elapsed_seconds,started_at FROM team_levels WHERE completed_at IS NULL AND started_at IS NOT NULL").fetchall()
     for row in rows:
@@ -1500,7 +1630,7 @@ def freeze_active_level_timers(c: sqlite3.Connection) -> None:
         c.execute("UPDATE team_levels SET elapsed_seconds=?,started_at=NULL,updated_at=? WHERE id=?", (elapsed, stamp, row["id"]))
 
 
-def resume_current_level_timers(c: sqlite3.Connection) -> None:
+def resume_current_level_timers(c: DatabaseConnection) -> None:
     stamp = now()
     teams = c.execute("SELECT id FROM teams").fetchall()
     state = get_game_state(c)
@@ -1605,35 +1735,29 @@ def reset_event_setup(data: EventReset, request: Request):
     require_admin(request)
     if data.confirm != "RESET EVENT":
         raise HTTPException(400, "Type RESET EVENT exactly to confirm.")
-    source_path = get_db_path()
-    backup_directory = Path(os.getenv("BACKUP_DIRECTORY", str(source_path.parent / "backups"))).expanduser().resolve()
+
+    backup_directory = Path(os.getenv("BACKUP_DIRECTORY", "/tmp/signal-hunt-backups")).expanduser().resolve()
     frontend_root = FRONTEND.resolve()
     if backup_directory == frontend_root or frontend_root in backup_directory.parents:
-        raise HTTPException(500, "Backup directory must be outside the publicly served Frontend folder.")
-    with connect() as c:
-        if get_game_state(c)["status"] in {"active", "paused"}:
-            raise HTTPException(409, "Finish or re-arm the game before resetting event setup.")
+        raise HTTPException(500, "Backup directory must be outside the publicly served frontend folder.")
     backup_directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_path = backup_directory / ("signal-hunt-event-" + stamp + "-" + secrets.token_hex(3) + ".db")
-    key_path = Path(str(source_path) + ".lookup-key")
-    backup_key_path = Path(str(backup_path) + ".lookup-key")
+    backup_path = backup_directory / ("signal-hunt-event-" + stamp + "-" + secrets.token_hex(3) + ".json")
+
     try:
-        with sqlite3.connect(source_path, timeout=20) as source, sqlite3.connect(backup_path) as target:
-            source.backup(target)
-            integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
-            fingerprint = target.execute("SELECT value FROM private_meta WHERE key='lookup_key_fingerprint'").fetchone()
-            if integrity != "ok" or not fingerprint:
-                raise RuntimeError("Backup integrity or database key metadata check failed.")
-        if not key_path.is_file():
-            raise RuntimeError("The database lookup key is missing; event data was not reset.")
-        shutil.copy2(key_path, backup_key_path)
-        if hashlib.sha256(key_path.read_bytes()).digest() != hashlib.sha256(backup_key_path.read_bytes()).digest():
-            raise RuntimeError("Backup key verification failed; event data was not reset.")
         with connect() as c:
             c.execute("BEGIN IMMEDIATE")
             if get_game_state(c)["status"] in {"active", "paused"}:
-                raise HTTPException(409, "The game became active; event setup was not reset.")
+                raise HTTPException(409, "Finish or re-arm the game before resetting event setup.")
+
+            tables = ("teams", "participants", "game_state", "level_settings", "team_levels", "events", "private_meta")
+            snapshot = {
+                "format": "signal-hunt-postgresql-json-snapshot-v1",
+                "created_at": now(),
+                "tables": {table: [dict(row) for row in c.execute(f"SELECT * FROM {table}").fetchall()] for table in tables},
+            }
+            backup_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+
             c.execute("DELETE FROM participants")
             c.execute("DELETE FROM team_levels")
             c.execute("DELETE FROM teams")
@@ -1642,15 +1766,32 @@ def reset_event_setup(data: EventReset, request: Request):
             for level, spec in LEVELS.items():
                 c.execute("UPDATE level_settings SET puzzle_type=?,duration_minutes=? WHERE level=?", (spec["puzzle_type"], spec["default_minutes"], level))
         PARTICIPANT_SESSIONS.clear()
+        HOST_SESSIONS.clear()
         VERIFIED_CODE_CACHE.clear()
     except Exception:
-        for path in (backup_path, backup_key_path):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        try:
+            backup_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
-    return {"message": "Event setup was reset. A verified recovery backup was saved outside Frontend.", "backup_file": backup_path.name}
+
+    return {
+        "message": "A JSON snapshot was created. Download it and store it safely; local files on a free hosting service may be removed after a restart.",
+        "backup_file": backup_path.name,
+        "download_path": f"/api/admin/event/backups/{backup_path.name}",
+    }
+
+
+@app.get("/api/admin/event/backups/{filename}")
+def download_event_backup(filename: str, request: Request):
+    require_admin(request)
+    if Path(filename).name != filename or not filename.endswith(".json"):
+        raise HTTPException(404, "Backup not found.")
+    backup_directory = Path(os.getenv("BACKUP_DIRECTORY", "/tmp/signal-hunt-backups")).expanduser().resolve()
+    backup_path = (backup_directory / filename).resolve()
+    if backup_directory not in backup_path.parents or not backup_path.is_file():
+        raise HTTPException(404, "Backup not found.")
+    return FileResponse(backup_path, media_type="application/json", filename=filename)
 
 
 @app.post("/api/admin/team/{team_id}/reinstate")
