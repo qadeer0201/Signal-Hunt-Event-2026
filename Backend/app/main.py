@@ -30,9 +30,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 BASE = Path(__file__).resolve().parent
-MAX_TEAMS = max(4, min(10, int(os.getenv("MAX_TEAMS", "10"))))
+MAX_TEAMS = max(1, min(10, int(os.getenv("MAX_TEAMS", "10"))))
 MAX_MEMBERS_PER_TEAM = 5
-MIN_MEMBERS_PER_TEAM = 3
+MIN_MEMBERS_PER_TEAM = 1
 
 TEAM_PALETTE = [
     {"id": "red", "name": "Red", "colour": "#c93636", "icon": "⚑"},
@@ -373,7 +373,7 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
             colour TEXT NOT NULL UNIQUE,
-            team_size INTEGER NOT NULL DEFAULT 3,
+            team_size INTEGER NOT NULL DEFAULT 1,
             code_hash TEXT NOT NULL UNIQUE,
             code_lookup_hash TEXT UNIQUE,
             eliminated INTEGER NOT NULL DEFAULT 0,
@@ -433,7 +433,7 @@ def init_db() -> None:
         # Allow the app to start against a database created by earlier versions of this package.
         team_cols = {row["name"] for row in c.execute("PRAGMA table_info(teams)").fetchall()}
         if "team_size" not in team_cols:
-            c.execute("ALTER TABLE teams ADD COLUMN team_size INTEGER NOT NULL DEFAULT 3")
+            c.execute("ALTER TABLE teams ADD COLUMN team_size INTEGER NOT NULL DEFAULT 1")
         if "eliminated_reason" not in team_cols:
             c.execute("ALTER TABLE teams ADD COLUMN eliminated_reason TEXT NOT NULL DEFAULT ''")
         # Upgrade the former palette IDs one-to-one to the ten event-approved colours.
@@ -684,9 +684,9 @@ def public_config(c: Optional[DatabaseConnection] = None) -> dict:
     if c is not None:
         registered_colours = [row["colour"] for row in c.execute("SELECT colour FROM teams ORDER BY id").fetchall()]
     return {
-        "event_label": "One Signal Hunt event · configure 4–10 teams",
-        "default_team_target": 4,
-        "min_teams": 4,
+        "event_label": "One Signal Hunt event · configure 1–10 teams",
+        "default_team_target": 1,
+        "min_teams": 1,
         "max_teams": MAX_TEAMS,
         "min_team_size": MIN_MEMBERS_PER_TEAM,
         "max_team_size": MAX_MEMBERS_PER_TEAM,
@@ -706,7 +706,7 @@ class TeamCreate(BaseModel):
     name: str = Field(min_length=2, max_length=60)
     colour: str = Field(min_length=1, max_length=30)
     code: str = Field(min_length=8, max_length=32)
-    team_size: int = Field(default=3, ge=3, le=5)
+    team_size: int = Field(default=1, ge=1, le=5)
 
     @field_validator("name")
     @classmethod
@@ -738,7 +738,7 @@ class TeamCreate(BaseModel):
 class TeamUpdate(BaseModel):
     name: str = Field(min_length=2, max_length=60)
     colour: str = Field(min_length=1, max_length=30)
-    team_size: int = Field(ge=3, le=5)
+    team_size: int = Field(ge=1, le=5)
 
     @field_validator("name")
     @classmethod
@@ -1122,7 +1122,7 @@ def login(data: Login, request: Request, response: Response):
         raise HTTPException(429, "Too many failed login attempts from this network. Wait one minute before trying again.")
     with connect() as c:
         # Serialize the device-capacity check and insert. This prevents concurrent logins
-        # from overfilling a team's configured 3–5 device slots.
+        # from overfilling a team's configured 1–5 device slots.
         c.execute("BEGIN IMMEDIATE")
         team = get_team_by_code(c, data.code)
         if not team:
@@ -1378,10 +1378,10 @@ async def preview_team_import(request: Request):
             colour = row["team_colour"].lower()
             code = code_normalize(row["team_access_code"])
             try: size = int(row["member_count"])
-            except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 3 to 5.")
+            except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 1 to 5.")
             if len(name) < 2 or len(name) > 60: raise HTTPException(422, f"CSV row {line}: team name must be 2–60 characters.")
             if colour not in {item["id"] for item in TEAM_PALETTE}: raise HTTPException(422, f"CSV row {line}: invalid team_colour.")
-            if size not in range(3, 6): raise HTTPException(422, f"CSV row {line}: member_count must be 3–5.")
+            if size not in range(1, 6): raise HTTPException(422, f"CSV row {line}: member_count must be 1–5.")
             if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: team access code must be 8–32 allowed characters.")
             lookup = code_lookup_hash(code)
             if name.casefold() in names or name.casefold() in seen_names: raise HTTPException(409, f"CSV row {line}: team name conflicts with an existing or imported team.")
@@ -1407,8 +1407,8 @@ async def confirm_team_import(request: Request):
         for line, row in enumerate(rows, start=rows.first_data_line):
             name = " ".join(row["team_name"].split()); colour = row["team_colour"].lower(); code = code_normalize(row["team_access_code"])
             try: size = int(row["member_count"])
-            except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 3 to 5.")
-            if len(name) < 2 or len(name) > 60 or colour not in {item["id"] for item in TEAM_PALETTE} or size not in range(3,6) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: invalid team record.")
+            except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 1 to 5.")
+            if len(name) < 2 or len(name) > 60 or colour not in {item["id"] for item in TEAM_PALETTE} or size not in range(1,6) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: invalid team record.")
             lookup = code_lookup_hash(code)
             if name.casefold() in names or colour in colours or lookup in codes or c.execute("SELECT 1 FROM teams WHERE lower(name)=lower(?) OR colour=? OR code_lookup_hash=?", (name, colour, lookup)).fetchone() or code_exists(c, code): raise HTTPException(409, f"CSV row {line}: name, colour or access code conflicts with existing data.")
             names.add(name.casefold()); colours.add(colour); codes.add(lookup); prepared.append((name, colour, size, code, lookup))
@@ -1420,7 +1420,7 @@ async def confirm_team_import(request: Request):
 
 def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> list[tuple[int, int, str, str, str]]:
     teams = {row["name"].casefold(): row for row in c.execute("SELECT id,name,colour FROM teams")}
-    if len(teams) < 4 or len(rows) != len(teams): raise HTTPException(422, "Route CSV must contain exactly one row for every active team (at least four teams are required).")
+    if len(teams) < 1 or len(rows) != len(teams): raise HTTPException(422, "Route CSV must contain exactly one row for every active team (at least one team is required).")
     prepared, seen_teams, seen_codes = [], set(), set()
     for line, row in enumerate(rows, start=rows.first_data_line):
         name = " ".join(row["team_name"].split()); key = name.casefold()
@@ -1495,7 +1495,7 @@ def random_routes_preview(request: Request):
     require_admin(request)
     with connect() as c:
         teams = c.execute("SELECT id,name FROM teams ORDER BY id").fetchall()
-        if len(teams) < 4 or len(teams) > 10: raise HTTPException(409, "Create 4–10 teams before generating routes.")
+        if len(teams) < 1 or len(teams) > MAX_TEAMS: raise HTTPException(409, f"Create 1–{MAX_TEAMS} teams before generating routes.")
         rng = secrets.SystemRandom()
         base = rng.sample(["A", "B", "C", "D"], 4)
         offsets = list(range(4)) * (len(teams) // 4) + rng.sample(list(range(4)), len(teams) % 4)
@@ -1538,7 +1538,7 @@ def random_routes_confirm(data: RandomRoutesConfirm, request: Request):
     with connect() as c:
         require_game_waiting_or_finished(c)
         teams = c.execute("SELECT id,name FROM teams ORDER BY id").fetchall()
-        if len(teams) < 4 or len(teams) > 10: raise HTTPException(409, "Create 4–10 teams before saving routes.")
+        if len(teams) < 1 or len(teams) > MAX_TEAMS: raise HTTPException(409, f"Create 1–{MAX_TEAMS} teams before saving routes.")
         if len(data.assignments) != len(teams) or {item.team_id for item in data.assignments} != {team["id"] for team in teams}: raise HTTPException(422, "Preview does not match the current team list.")
         for level in range(4):
             counts = [sum(item.stations[level] == station for item in data.assignments) for station in STATIONS]
@@ -1652,8 +1652,8 @@ def start_game(request: Request):
         if state["status"] != "waiting":
             raise HTTPException(409, "Re-arm the event before starting a new run.")
         teams = c.execute("SELECT id FROM teams ORDER BY id").fetchall()
-        if len(teams) < 4:
-            raise HTTPException(409, "At least four teams must be registered before the game can start.")
+        if len(teams) < 1:
+            raise HTTPException(409, "At least one team must be registered before the game can start.")
         if len(teams) > MAX_TEAMS:
             raise HTTPException(409, f"This event supports at most {MAX_TEAMS} teams.")
         missing = []

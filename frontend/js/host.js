@@ -3,8 +3,8 @@
   const $ = id => document.getElementById(id);
   const els = {
     title: $("host-status-title"), badge: $("host-status-badge"), description: $("host-status-description"),
-    start: $("host-start-button"), pause: $("host-reset-button"), finish: $("host-finish-button"), rearm: $("host-rearm-button"), eventReset: $("host-event-reset-button"),
-    message: $("host-action-message"), password: { value: "authenticated", focus() {}, addEventListener() {} }, teamsMetric: $("summary-active-teams"),
+    start: $("host-start-button"), pause: $("host-reset-button"), finish: $("host-finish-button"), rearm: $("host-rearm-button"),
+    message: $("host-action-message"), password: $("host-admin-password"), teamsMetric: $("summary-active-teams"),
     devicesMetric: $("summary-devices-count"), levelsMetric: $("summary-active-clues"), completedMetric: $("summary-solved-count"),
     teamsGrid: $("host-teams-grid"), logs: $("host-log-tbody"), logsBadge: $("log-count-badge"), profileNote: $("event-profile-note"),
     formTeam: $("form-team"), teamName: $("team-name"), teamColour: $("team-colour-select"), teamSize: $("team-size"), teamCode: $("team-access-code"),
@@ -12,11 +12,7 @@
     formTimes: $("form-level-times"), timesContainer: $("level-times-container"), timesMessage: $("level-times-message"),
     formRoute: $("form-team-level"), routeTeam: $("route-team"), routeLevel: $("route-level"), routeStation: $("route-station"),
     routeCode: $("route-code"), routeNotes: $("route-riddle-notes"), routePuzzleNote: $("route-puzzle-note"), routeMessage: $("route-action-message"), routesContainer: $("host-riddles-container"),
-    modalRearm: $("modal-rearm"), rearmInput: $("rearm-confirm-input"), modalEventReset: $("modal-event-reset"), eventResetInput: $("event-reset-confirm-input"), auditTeam: $("audit-team-filter"), auditKind: $("audit-kind-filter"),
-    modalEditTeam: $("modal-edit-team"), editTeamForm: $("form-edit-team"), editTeamName: $("edit-team-name"), editTeamColour: $("edit-team-colour"), editTeamSize: $("edit-team-size"), editTeamFeedback: $("edit-team-feedback"),
-    modalGame: $("modal-game-confirm"), gameConfirmTitle: $("game-confirm-title"), gameConfirmDescription: $("game-confirm-description"),
-    gameConfirmButton: $("btn-confirm-game-action"), gameCancelButton: $("btn-cancel-game-action"),
-    auditFilter: $("audit-filter-button"), auditPrev: $("audit-prev"), auditNext: $("audit-next"), auditPage: $("audit-page-label"), routeSaveStatus: $("route-save-status")
+    modalRearm: $("modal-rearm"), rearmInput: $("rearm-confirm-input")
   };
 
   let config = null;
@@ -27,16 +23,6 @@
   let refreshQueued = false;
   let recentlySavedRouteCode = "";
   let recentlySavedRouteKey = "";
-  // Prevent the 5-second dashboard poll from overwriting organizer text currently being edited.
-  let routeFormDirty = false;
-  let lastRouteSelection = { team: "", level: "1" };
-  let hostFeedbackUntil = 0;
-  let csrfToken = "";
-  let auditOffset = 0;
-  let auditTotal = 0;
-  let pendingGameAction = null;
-  let pendingTeamCsv = null, pendingRouteCsv = null, pendingRandomRoutes = null;
-  let editingTeamId = null;
   const levelLabels = { 1: "Morse", 2: "Binary", 3: "FSK", 4: "Combined" };
   const statusLabels = {
     waiting: ["STATUS: AWAITING THE SIGNAL", "STANDBY", "Teams can log in and prepare. The host starts the level timers."],
@@ -45,10 +31,6 @@
     finished: ["STATUS: GAME FINISHED", "FINISHED", "Gameplay has ended. Physical volunteers confirm the official finishing order."]
   };
 
-  const setHostMessage = (message, holdMs = 15000) => {
-    if (els.message) els.message.textContent = message;
-    hostFeedbackUntil = Date.now() + holdMs;
-  };
   const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtTime = seconds => {
     if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return "NOT STARTED";
@@ -58,7 +40,8 @@
 
   async function request(path, options = {}) {
     const headers = { ...(options.headers || {}) };
-    if (csrfToken && options.method && options.method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+    const secret = els.password?.value.trim() || "";
+    if (secret) headers["X-Admin-Password"] = secret;
     if (options.body) headers["Content-Type"] = "application/json";
     let response;
     try { response = await fetch(path, { cache: "no-store", ...options, headers }); }
@@ -76,30 +59,11 @@
     return team?.route?.find(item => Number(item.level) === Number(level)) || null;
   }
 
-  function getStartBlockers() {
+  function allRoutesReady() {
     const teams = overview?.teams || [];
-    const blockers = [];
-    const minimum = Number(config?.min_teams || 4);
-    const maximum = Number(config?.max_teams || 10);
-    if (!overview) return ["Enter a valid organizer password first so the dashboard can load the current setup."];
-    if (teams.length < minimum) blockers.push(`Create at least ${minimum} teams; currently ${teams.length} are registered.`);
-    if (teams.length > maximum) blockers.push(`This event allows at most ${maximum} teams.`);
-    for (const team of teams) {
-      const byLevel = new Map((team.route || []).map(row => [Number(row.level), row]));
-      const missing = [];
-      for (let level = 1; level <= 4; level++) {
-        const row = byLevel.get(level);
-        if (!row || !row.configured || !String(row.riddle_notes || "").trim()) missing.push(String(level));
-      }
-      if (missing.length) blockers.push(`${team.name}: configure level(s) ${missing.join(", ")} with riddle notes and envelope codes.`);
-      const stations = [...byLevel.values()].map(row => String(row.station_id || "").toUpperCase());
-      if (stations.length === 4 && (new Set(stations).size !== 4 || !["A", "B", "C", "D"].every(id => stations.includes(id)))) {
-        blockers.push(`${team.name}: assign internal markers A, B, C and D exactly once each.`);
-      }
-    }
-    return blockers;
+    return teams.length >= Number(config?.min_teams ?? 1) && teams.length <= Number(config?.max_teams || 10) &&
+      teams.every(team => Number(team.route_configured_count) === 4 && new Set((team.route || []).map(row => row.station_id)).size === 4);
   }
-  function allRoutesReady() { return getStartBlockers().length === 0; }
 
   function renderStatus(data) {
     currentStatus = data.status || "waiting";
@@ -112,23 +76,12 @@
       els.description.textContent = text[2] + teamPart;
     }
     if (els.start) {
-      // Keep Start clickable while waiting so a missing setup explains itself rather
-      // than looking like a dead button. The backend still enforces all requirements.
-      els.start.disabled = busy || currentStatus !== "waiting";
-      const blockers = getStartBlockers();
-      els.start.title = blockers.length ? `Not ready: ${blockers[0]}` : "Start the game";
-    }
-    if (els.description && overview && currentStatus === "waiting") {
-      const blockers = getStartBlockers();
-      if (blockers.length) {
-        const short = blockers.slice(0, 2).join(" ");
-        els.description.textContent = `${text[2]} Routes configured: ${(overview.teams || []).filter(team => Number(team.route_configured_count) === 4).length}/${(overview.teams || []).length} teams. Start checklist: ${short}${blockers.length > 2 ? ` Plus ${blockers.length - 2} more requirement(s).` : ""}`;
-      }
+      els.start.disabled = busy || currentStatus !== "waiting" || !allRoutesReady();
+      els.start.title = allRoutesReady() ? "Start the game" : "Register at least one team and configure all four envelope levels for every team.";
     }
     if (els.pause) { els.pause.disabled = busy || !["active", "paused"].includes(currentStatus); els.pause.textContent = currentStatus === "paused" ? "RESUME GAME" : "PAUSE GAME"; }
     if (els.finish) els.finish.disabled = busy || ["waiting", "finished"].includes(currentStatus);
     if (els.rearm) els.rearm.disabled = busy;
-    if (els.eventReset) els.eventReset.disabled = busy || ["active", "paused"].includes(currentStatus);
   }
 
   function renderTeamColourOptions() {
@@ -153,7 +106,7 @@
     let devices = 0, configuredRows = 0, completedLevels = 0;
     const colours = new Map((config?.available_colours || []).map(x => [x.id, x.colour]));
     if (!teams.length) {
-      els.teamsGrid.innerHTML = '<p class="host-note">No teams created yet. Create at least four teams to prepare the game.</p>';
+      els.teamsGrid.innerHTML = '<p class="host-note">No teams created yet. Create at least one team to prepare the game.</p>';
     } else {
       els.teamsGrid.innerHTML = teams.map(team => {
         devices += Number(team.participant_count || 0);
@@ -177,13 +130,11 @@
             ${team.eliminated_reason ? `<div>Reason: <b>${escapeHtml(team.eliminated_reason)}</b></div>` : ""}
           </div>
           <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
-          <div class="host-team-actions"><button class="btn btn-secondary btn-compact" data-config-team="${Number(team.id)}">CONFIGURE ROUTE</button><button class="btn btn-secondary btn-compact" data-edit-team="${Number(team.id)}"${["waiting", "finished"].includes(currentStatus) ? "" : " disabled"}>EDIT DETAILS</button><button class="btn btn-secondary btn-compact" data-reset-team-code="${Number(team.id)}"${["waiting", "finished"].includes(currentStatus) ? "" : " disabled"}>RESET LOGIN CODE</button>${currentStatus === "waiting" ? `<button class="btn btn-danger btn-compact" data-remove-team="${Number(team.id)}">REMOVE TEAM</button>` : ""}${eliminated ? `<button class="btn btn-secondary btn-compact" data-reinstate-team="${Number(team.id)}">REINSTATE</button>` : ""}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px"><button class="btn btn-secondary btn-compact" data-config-team="${Number(team.id)}">CONFIGURE ROUTE</button><button class="btn btn-secondary btn-compact" data-reset-team-code="${Number(team.id)}"${["waiting", "finished"].includes(currentStatus) ? "" : " disabled"}>CHANGE LOGIN CODE</button>${eliminated ? `<button class="btn btn-secondary btn-compact" data-reinstate-team="${Number(team.id)}">REINSTATE</button>` : ""}</div>
         </article>`;
       }).join("");
       els.teamsGrid.querySelectorAll("[data-reinstate-team]").forEach(button => button.addEventListener("click", () => reinstateTeam(Number(button.dataset.reinstateTeam))));
-      els.teamsGrid.querySelectorAll("[data-edit-team]").forEach(button => button.addEventListener("click", () => editTeam(Number(button.dataset.editTeam))));
-      els.teamsGrid.querySelectorAll("[data-remove-team]").forEach(button => button.addEventListener("click", () => removeTeam(Number(button.dataset.removeTeam))));
-      els.teamsGrid.querySelectorAll("[data-config-team]").forEach(button => button.addEventListener("click", () => { selectRoute(button.dataset.configTeam, els.routeLevel.value || 1); els.formRoute.scrollIntoView({ behavior: "smooth", block: "start" }); }));
+      els.teamsGrid.querySelectorAll("[data-config-team]").forEach(button => button.addEventListener("click", () => { els.routeTeam.value = button.dataset.configTeam; populateRouteForm(); els.formRoute.scrollIntoView({ behavior: "smooth", block: "start" }); }));
     }
     if (els.teamsMetric) els.teamsMetric.textContent = `${teams.length}/${Number(config?.max_teams || 10)}`;
     if (els.devicesMetric) els.devicesMetric.textContent = `${devices} registered devices · maximum ${Number(config?.max_participants || 50)}`;
@@ -205,36 +156,10 @@
     populateRouteForm();
   }
 
-  function selectRoute(teamId, level) {
-    if (routeFormDirty && !window.confirm("Discard unsaved route notes/code and switch to another team or level?")) return false;
-    routeFormDirty = false;
-    els.routeTeam.value = String(teamId || "");
-    els.routeLevel.value = String(level || 1);
-    lastRouteSelection = { team: els.routeTeam.value, level: els.routeLevel.value };
-    populateRouteForm(true);
-    return true;
-  }
-
-  function handleRouteSelectionChange() {
-    const next = { team: els.routeTeam.value, level: String(els.routeLevel.value || "1") };
-    if (routeFormDirty && !window.confirm("Discard unsaved route notes/code and load the selected team/level?")) {
-      els.routeTeam.value = lastRouteSelection.team;
-      els.routeLevel.value = lastRouteSelection.level;
-      return;
-    }
-    routeFormDirty = false;
-    lastRouteSelection = next;
-    populateRouteForm(true);
-  }
-
-  function populateRouteForm(force = false) {
+  function populateRouteForm() {
     if (!els.routeLevel || !els.routeStation || !els.routeNotes || !els.routeCode) return;
-    // The dashboard polls every 5 seconds. Do not replace in-progress notes/codes with older saved values.
-    if (routeFormDirty && !force) return;
-    lastRouteSelection = { team: els.routeTeam.value, level: String(els.routeLevel.value || "1") };
     const teamId = Number(els.routeTeam.value), level = Number(els.routeLevel.value || 1);
     const saved = teamId ? currentTeamRoute(teamId, level) : null;
-    if (els.routeSaveStatus) els.routeSaveStatus.textContent = saved?.configured ? "Saved" : "Not saved yet";
     const puzzle = levelLabels[level] || "Puzzle";
     if (els.routePuzzleNote) els.routePuzzleNote.textContent = `Level ${level} uses ${puzzle}. Set the organizer-only physical station marker and notes. Each team must use A, B, C and D once; participants will not see these markers or notes.`;
     const team = (overview?.teams || []).find(t => Number(t.id) === teamId);
@@ -271,39 +196,20 @@
       return `<div class="station-accordion"><div class="station-accordion-header"><span>${escapeHtml(team.name)} · ${escapeHtml(team.colour)}</span><small>${Number(team.route_configured_count || 0)}/4 CONFIGURED</small></div><div class="station-riddles-list">${routeRows}</div></div>`;
     }).join("");
     els.routesContainer.querySelectorAll("[data-edit-route-team]").forEach(button => button.addEventListener("click", () => {
-      if (!selectRoute(button.dataset.editRouteTeam, button.dataset.editRouteLevel)) return;
+      els.routeTeam.value = button.dataset.editRouteTeam; els.routeLevel.value = button.dataset.editRouteLevel; populateRouteForm();
       els.formRoute.scrollIntoView({ behavior: "smooth", block: "start" });
     }));
   }
 
-  function renderLogs(events, total = events.length) {
+  function renderLogs(events) {
     if (!els.logs) return;
-    const rows = events || [];
-    auditTotal = total;
-    if (els.logsBadge) els.logsBadge.textContent = `${total} EVENTS`;
-    if (els.auditPage) els.auditPage.textContent = `Rows ${total ? auditOffset + 1 : 0}–${auditOffset + rows.length} of ${total}`;
-    if (els.auditPrev) els.auditPrev.disabled = auditOffset === 0;
-    if (els.auditNext) els.auditNext.disabled = auditOffset + rows.length >= total;
+    const rows = (events || []).slice(0, 80);
+    if (els.logsBadge) els.logsBadge.textContent = `${rows.length} EVENTS`;
     if (!rows.length) { els.logs.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center">No activity recorded yet.</td></tr>'; return; }
     els.logs.innerHTML = rows.map(row => {
       const cls = /completed|created|resumed|started|reinstated/i.test(row.kind) ? "log-success" : /incorrect|warning/i.test(row.kind) ? "log-fail" : /eliminated/i.test(row.kind) ? "log-alert" : "";
       return `<tr><td>${escapeHtml(row.created_at ? new Date(row.created_at).toLocaleTimeString() : "--")}</td><td><strong>${escapeHtml(row.team || "—")}</strong></td><td>${escapeHtml(row.kind)}</td><td class="${cls}">${escapeHtml(row.details)}</td></tr>`;
     }).join("");
-  }
-
-  function populateAuditTeams(teams) {
-    if (!els.auditTeam) return;
-    const selected = els.auditTeam.value;
-    els.auditTeam.innerHTML = '<option value="">All teams</option>' + teams.map(t => `<option value="${Number(t.id)}">${escapeHtml(t.name)}</option>`).join("");
-    if ([...els.auditTeam.options].some(option => option.value === selected)) els.auditTeam.value = selected;
-  }
-
-  async function refreshAudit() {
-    const query = new URLSearchParams({ limit: "25", offset: String(auditOffset) });
-    if (els.auditTeam?.value) query.set("team_id", els.auditTeam.value);
-    if (els.auditKind?.value.trim()) query.set("kind", els.auditKind.value.trim());
-    const result = await request(`/api/admin/events?${query}`);
-    renderLogs(result.events, result.total);
   }
 
   async function refresh() {
@@ -312,7 +218,7 @@
     try {
       if (!config) {
         config = await request("/api/config");
-        if (els.profileNote) els.profileNote.textContent = `One event setup · choose 4–${config.max_teams} teams · all ten colours are available · 3–5 members per team.`;
+        if (els.profileNote) els.profileNote.textContent = `${config.event_label}. Choose between ${config.min_teams ?? 1} and ${config.max_teams} active teams; all ten colours are available. Teams have 1–5 members.`;
       }
       const status = await request("/api/status");
       if (!els.password.value.trim()) {
@@ -329,7 +235,6 @@
           if (els.routeCode) els.routeCode.value = "";
           recentlySavedRouteCode = "";
           recentlySavedRouteKey = "";
-          routeFormDirty = false;
         }
         renderStatus(status);
         return;
@@ -339,10 +244,9 @@
       renderTeams(data.teams || []);
       renderLevelTimes(data.level_settings || config.level_times || []);
       renderRouteList(data.teams || []);
-      populateAuditTeams(data.teams || []);
-      await refreshAudit();
+      renderLogs(data.events || []);
       renderStatus(data.game_state || status);
-      if (els.message && !busy && Date.now() > hostFeedbackUntil) els.message.textContent = `Organizer authenticated · last sync ${new Date().toLocaleTimeString()}. No winner or points are calculated by this dashboard.`;
+      if (els.message && !busy) els.message.textContent = `Organizer authenticated · last sync ${new Date().toLocaleTimeString()}. No winner or points are calculated by this dashboard.`;
     } catch (error) {
       if (els.message) els.message.textContent = error.message;
     } finally {
@@ -353,47 +257,15 @@
 
   async function controlGame(action) {
     if (busy) return;
-    if (!els.password.value.trim()) {
-      setHostMessage("Enter the organizer password first; private controls are not authenticated yet.");
-      els.password.focus(); return;
-    }
-    if (action === "start") {
-      const blockers = getStartBlockers();
-      if (blockers.length) {
-        const message = `Cannot start yet. ${blockers.slice(0, 5).join(" ")}${blockers.length > 5 ? ` And ${blockers.length - 5} more requirement(s).` : ""}`;
-        setHostMessage(message, 30000);
-        const target = (overview?.teams || []).length < Number(config?.min_teams || 4) ? els.formTeam : els.formRoute;
-        target?.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
-      }
-      pendingGameAction = action;
-      els.gameConfirmTitle.textContent = "START THE SIGNAL HUNT?";
-      els.gameConfirmDescription.textContent = "This starts each team's Level 1 timer. Confirm all team routes and physical envelopes are ready.";
-      els.gameConfirmButton.textContent = "START GAME";
-      els.modalGame.hidden = false;
-      els.gameConfirmButton.focus();
-      return;
-    }
-    if (action === "finish") {
-      pendingGameAction = action;
-      els.gameConfirmTitle.textContent = "FINISH GAMEPLAY?";
-      els.gameConfirmDescription.textContent = "Gameplay will end for all teams. Physical volunteers still determine the official finishing order.";
-      els.gameConfirmButton.textContent = "FINISH GAME";
-      els.modalGame.hidden = false;
-      els.gameConfirmButton.focus();
-      return;
-    }
-    await sendGameAction(action);
-  }
-
-  async function sendGameAction(action) {
-    busy = true; setHostMessage(`Sending ${action} request…`, 30000);
-    let feedback = "";
+    if (!els.password.value.trim()) { alert("Enter the organizer password first."); els.password.focus(); return; }
+    if (action === "finish" && !confirm("Finish gameplay for all teams? Physical volunteers still determine the official finishing order.")) return;
+    if (action === "start" && !confirm("Start the game and begin each team's Level 1 timer? Confirm all team routes and envelopes are ready.")) return;
+    busy = true; if (els.message) els.message.textContent = `Sending ${action} request…`;
     try {
       await request(`/api/admin/game/${action}`, { method: "POST" });
-      feedback = `Server confirmed: ${action} successful.`;
-    } catch (error) { feedback = error.message; }
-    finally { busy = false; await refresh(); if (feedback) setHostMessage(feedback, 30000); }
+      if (els.message) els.message.textContent = `Server confirmed: ${action} successful.`;
+    } catch (error) { if (els.message) els.message.textContent = error.message; }
+    finally { busy = false; await refresh(); }
   }
 
   async function changeTeamCode(teamId) {
@@ -426,54 +298,6 @@
     } catch (error) { alert(error.message); }
   }
 
-  async function editTeam(teamId) {
-    const team = (overview?.teams || []).find(item => Number(item.id) === teamId);
-    if (!team || !els.modalEditTeam) return;
-    editingTeamId = teamId;
-    els.editTeamName.value = team.name;
-    els.editTeamSize.value = String(team.team_size);
-    const usedByOthers = new Set((overview?.teams || []).filter(item => Number(item.id) !== teamId).map(item => item.colour));
-    els.editTeamColour.replaceChildren();
-    (config?.available_colours || []).forEach(item => {
-      const option = document.createElement("option");
-      option.value = item.id; option.textContent = item.name; option.disabled = usedByOthers.has(item.id);
-      els.editTeamColour.appendChild(option);
-    });
-    els.editTeamColour.value = team.colour;
-    els.editTeamFeedback.textContent = "";
-    els.modalEditTeam.hidden = false;
-    els.editTeamName.focus();
-  }
-
-  async function removeTeam(teamId) {
-    const team = (overview?.teams || []).find(item => Number(item.id) === teamId);
-    if (!team || !window.confirm(`Remove ${team.name} before gameplay starts? Its own route and device registration will be removed. Audit history remains; other teams are unchanged.`)) return;
-    try {
-      await request(`/api/admin/teams/${teamId}`, { method: "DELETE" });
-      await refresh();
-      setHostMessage(`${team.name} was removed before gameplay. Its audit history remains.`);
-    } catch (error) { alert(error.message); }
-  }
-
-  $("btn-cancel-edit-team")?.addEventListener("click", () => { editingTeamId = null; els.modalEditTeam.hidden = true; });
-  els.editTeamForm?.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!editingTeamId) return;
-    const teamId = editingTeamId;
-    const name = els.editTeamName.value.trim();
-    const colour = els.editTeamColour.value;
-    const teamSize = Number(els.editTeamSize.value);
-    const button = $("btn-save-edit-team"); button.disabled = true;
-    els.editTeamFeedback.textContent = "Saving this team's details…";
-    try {
-      await request(`/api/admin/teams/${teamId}`, { method: "PUT", body: JSON.stringify({ name, colour, team_size: teamSize }) });
-      editingTeamId = null; els.modalEditTeam.hidden = true;
-      await refresh();
-      setHostMessage(`Updated ${name}. Other teams and this team's access code/routes were preserved.`);
-    } catch (error) { els.editTeamFeedback.textContent = error.message; }
-    finally { button.disabled = false; }
-  });
-
   if (els.password) {
     els.password.addEventListener("change", refresh);
     els.password.addEventListener("input", () => {
@@ -497,40 +321,8 @@
   if (els.start) els.start.addEventListener("click", () => controlGame("start"));
   if (els.pause) els.pause.addEventListener("click", () => controlGame(currentStatus === "paused" ? "resume" : "pause"));
   if (els.finish) els.finish.addEventListener("click", () => controlGame("finish"));
-  if (els.gameCancelButton) els.gameCancelButton.addEventListener("click", () => { pendingGameAction = null; els.modalGame.hidden = true; });
-  if (els.gameConfirmButton) els.gameConfirmButton.addEventListener("click", async () => {
-    const action = pendingGameAction;
-    pendingGameAction = null;
-    els.modalGame.hidden = true;
-    if (action) await sendGameAction(action);
-  });
   if (els.rearm) els.rearm.addEventListener("click", () => { els.rearmInput.value = ""; els.modalRearm.hidden = false; els.rearmInput.focus(); });
   if ($("btn-cancel-rearm")) $("btn-cancel-rearm").addEventListener("click", () => { els.modalRearm.hidden = true; });
-  els.eventReset?.addEventListener("click", () => {
-    if (["active", "paused"].includes(currentStatus)) return setHostMessage("Reset Event Setup is unavailable while the game is active or paused.");
-    els.eventResetInput.value = "";
-    els.modalEventReset.hidden = false;
-    els.eventResetInput.focus();
-  });
-  $("btn-cancel-event-reset")?.addEventListener("click", () => { els.modalEventReset.hidden = true; });
-  $("btn-confirm-event-reset")?.addEventListener("click", async () => {
-    const feedback = $("event-reset-feedback");
-    if (els.eventResetInput.value.trim() !== "RESET EVENT") {
-      if (feedback) feedback.textContent = "Type RESET EVENT exactly to confirm.";
-      return;
-    }
-    const confirmButton = $("btn-confirm-event-reset");
-    confirmButton.disabled = true;
-    if (feedback) feedback.textContent = "Creating and verifying the backup…";
-    try {
-      const result = await request("/api/admin/event/reset", { method: "POST", body: JSON.stringify({ confirm: "RESET EVENT" }) });
-      els.modalEventReset.hidden = true;
-      await refresh();
-      setHostMessage(`Event setup cleared. Verified backup: ${result.backup_file}. Recovery instructions are in README.md.`, 30000);
-    } catch (error) {
-      if (feedback) feedback.textContent = error.message;
-    } finally { confirmButton.disabled = false; }
-  });
 
   if (els.formTeam) els.formTeam.addEventListener("submit", async event => {
     event.preventDefault();
@@ -546,7 +338,7 @@
       els.teamName.value = ""; els.teamCode.value = "";
       els.teamMessage.textContent = `${result.name} created. Save this manually chosen code and distribute it privately.`;
       await refresh();
-      selectRoute(result.id, els.routeLevel.value || 1);
+      els.routeTeam.value = String(result.id); populateRouteForm();
     } catch (error) { els.teamMessage.textContent = error.message; }
     finally { button.disabled = false; }
   });
@@ -557,80 +349,8 @@
     catch (_) { const range = document.createRange(); range.selectNodeContents(els.teamCreatedCode); const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range); els.teamMessage.textContent = "Code selected. Press Ctrl+C to copy it."; }
   });
 
-  async function downloadCsv(url, filename) {
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error("Download failed. Organizer session may have expired.");
-    const blob = await response.blob(), link = document.createElement("a");
-    link.href = URL.createObjectURL(blob); link.download = filename; link.click(); URL.revokeObjectURL(link.href);
-  }
-  async function uploadCsv(path, file, extra = "") {
-    const form = new FormData(); form.append("file", file);
-    const headers = csrfToken ? { "X-CSRF-Token": csrfToken } : {};
-    const response = await fetch(path + extra, { method: "POST", headers, body: form, cache: "no-store" });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.detail || `Import failed (HTTP ${response.status}).`);
-    return data;
-  }
-  function renderCsvPreview(target, rows, headers) {
-    target.innerHTML = `<div style="overflow-x:auto"><table class="host-log-table"><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${headers.map(h => `<td>${escapeHtml(row[h] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
-  }
-  $("team-csv-template")?.addEventListener("click", () => downloadCsv("/api/admin/csv-template/teams", "signal-hunt-teams-template.csv").catch(e => $("team-csv-feedback").textContent = e.message));
-  $("route-csv-template")?.addEventListener("click", () => downloadCsv("/api/admin/csv-template/routes", "signal-hunt-routes-template.csv").catch(e => $("route-csv-feedback").textContent = e.message));
-  $("route-csv-export")?.addEventListener("click", () => downloadCsv("/api/admin/routes/export", "signal-hunt-route-matrix.csv").catch(e => $("route-csv-feedback").textContent = e.message));
-  $("team-csv-preview")?.addEventListener("click", async () => {
-    try {
-      const file = $("team-csv-file").files[0]; if (!file) throw new Error("Choose a team CSV file first.");
-      pendingTeamCsv = file; const data = await uploadCsv("/api/admin/teams/import/preview", file);
-      renderCsvPreview($("team-csv-preview-table"), data.preview, ["team_name", "team_colour", "member_count"]);
-      $("team-csv-feedback").textContent = `Preview valid: ${data.preview.length} teams. Login codes will be hashed by the backend.`;
-      $("team-csv-confirm").disabled = false;
-    } catch (error) { pendingTeamCsv = null; $("team-csv-feedback").textContent = error.message; $("team-csv-confirm").disabled = true; }
-  });
-  $("team-csv-confirm")?.addEventListener("click", async () => {
-    if (!pendingTeamCsv || !window.confirm("Import these teams? Existing records will not be overwritten.")) return;
-    try { const result = await uploadCsv("/api/admin/teams/import/confirm", pendingTeamCsv); $("team-csv-feedback").textContent = `Imported ${result.imported} teams.`; $("team-csv-confirm").disabled = true; pendingTeamCsv = null; await refresh(); }
-    catch (error) { $("team-csv-feedback").textContent = error.message; }
-  });
-  const routeHeaders = ["team_name", "team_colour", ...[1,2,3,4].flatMap(level => [`level_${level}_station`, `level_${level}_envelope_code`, `level_${level}_organizer_note`])];
-  $("route-csv-preview")?.addEventListener("click", async () => {
-    try {
-      const file = $("route-csv-file").files[0]; if (!file) throw new Error("Choose a route CSV file first.");
-      pendingRouteCsv = file; const data = await uploadCsv("/api/admin/routes/import/preview", file);
-      renderCsvPreview($("route-csv-preview-table"), data.preview, ["team_name", "level", "station", "organizer_note"]);
-      $("route-csv-feedback").textContent = `Preview valid: ${data.preview.length} level records.${data.replaces_existing ? " Confirming replaces saved route records." : ""} Envelope codes are stored as hashes; keep your original CSV private.`;
-      $("route-csv-confirm").disabled = false;
-    } catch (error) { pendingRouteCsv = null; $("route-csv-feedback").textContent = error.message; $("route-csv-confirm").disabled = true; }
-  });
-  $("route-csv-confirm")?.addEventListener("click", async () => {
-    if (!pendingRouteCsv) return;
-    const replace = Boolean(overview?.teams?.some(team => (team.route || []).length));
-    if (!window.confirm(`Import all routes?${replace ? " This replaces every saved route record." : ""} Save the original CSV privately for envelope preparation.`)) return;
-    try { const result = await uploadCsv("/api/admin/routes/import/confirm", pendingRouteCsv, `?replace_existing=${replace}`); $("route-csv-feedback").textContent = `Imported ${result.imported} route records.`; $("route-csv-confirm").disabled = true; pendingRouteCsv = null; await refresh(); }
-    catch (error) { $("route-csv-feedback").textContent = error.message; }
-  });
-  async function generateRandomPreview() {
-    try {
-      const data = await request("/api/admin/routes/random/preview", { method: "POST", body: "{}" }); pendingRandomRoutes = data.preview;
-      const labels = ["Morse", "Binary ASCII", "FSK", "Combined"];
-      $("route-random-preview").innerHTML = `<table class="host-log-table"><thead><tr><th>Team</th>${labels.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${data.preview.map(team => `<tr><td>${escapeHtml(team.team_name)}</td>${team.stations.map(station => `<td>${escapeHtml(station)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-      $("route-random-feedback").textContent = "Preview generated. Confirming replaces saved station assignments while preserving envelope codes and organizer notes.";
-      $("route-random-regenerate").disabled = false; $("route-random-confirm").disabled = false;
-    } catch (error) { pendingRandomRoutes = null; $("route-random-feedback").textContent = error.message; }
-  }
-  $("route-random-generate")?.addEventListener("click", generateRandomPreview);
-  $("route-random-regenerate")?.addEventListener("click", generateRandomPreview);
-  $("route-random-confirm")?.addEventListener("click", async () => {
-    if (!pendingRandomRoutes || !window.confirm("Save these station assignments? This replaces saved station assignments while preserving existing envelope codes and organizer notes.")) return;
-    try { await request("/api/admin/routes/random/confirm", { method: "POST", body: JSON.stringify({ assignments: pendingRandomRoutes }) }); $("route-random-feedback").textContent = "Balanced station assignments saved. Envelope codes and organizer notes were preserved."; pendingRandomRoutes = null; $("route-random-confirm").disabled = true; await refresh(); }
-    catch (error) { $("route-random-feedback").textContent = error.message; }
-  });
-
-  if (els.routeTeam) els.routeTeam.addEventListener("change", handleRouteSelectionChange);
-  if (els.routeLevel) els.routeLevel.addEventListener("change", handleRouteSelectionChange);
-  const markRouteDirty = () => { routeFormDirty = true; if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Unsaved changes"; };
-  if (els.routeStation) els.routeStation.addEventListener("change", markRouteDirty);
-  if (els.routeNotes) els.routeNotes.addEventListener("input", markRouteDirty);
-  if (els.routeCode) els.routeCode.addEventListener("input", markRouteDirty);
+  if (els.routeTeam) els.routeTeam.addEventListener("change", populateRouteForm);
+  if (els.routeLevel) els.routeLevel.addEventListener("change", populateRouteForm);
   if (els.formRoute) els.formRoute.addEventListener("submit", async event => {
     event.preventDefault();
     if (!els.password.value.trim()) { els.routeMessage.textContent = "Enter the organizer password first."; els.password.focus(); return; }
@@ -642,11 +362,8 @@
     const payload = { station_id: stationId, riddle_notes: notes };
     if (envelopeCode) payload.envelope_code = envelopeCode;
     const button = $("btn-save-team-level"); button.disabled = true;
-    if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Saving…";
     try {
       await request(`/api/admin/teams/${teamId}/levels/${level}`, { method: "PUT", body: JSON.stringify(payload) });
-      routeFormDirty = false;
-      lastRouteSelection = { team: String(teamId), level: String(level) };
       if (envelopeCode) {
         recentlySavedRouteCode = envelopeCode;
         recentlySavedRouteKey = `${teamId}:${level}`;
@@ -659,7 +376,7 @@
       }
       await refresh();
       els.routeTeam.value = String(teamId); els.routeLevel.value = String(level); populateRouteForm();
-    } catch (error) { els.routeMessage.textContent = error.message; if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Error — changes not saved"; }
+    } catch (error) { els.routeMessage.textContent = error.message; }
     finally { button.disabled = false; }
   });
 
@@ -691,19 +408,6 @@
     } catch (error) { alert(error.message); }
   });
 
-  async function bootstrapHost() {
-    try {
-      const session = await request("/api/admin/session");
-      csrfToken = session.csrf_token;
-      await refresh();
-      window.setInterval(refresh, 5000);
-    } catch (_) { window.location.replace("/"); }
-  }
-  $("host-logout-button")?.addEventListener("click", async () => {
-    try { await request("/api/admin/logout", { method: "POST", body: "{}" }); } finally { window.location.replace("/"); }
-  });
-  els.auditFilter?.addEventListener("click", () => { auditOffset = 0; refreshAudit().catch(e => setHostMessage(e.message)); });
-  els.auditPrev?.addEventListener("click", () => { auditOffset = Math.max(0, auditOffset - 25); refreshAudit().catch(e => setHostMessage(e.message)); });
-  els.auditNext?.addEventListener("click", () => { if (auditOffset + 25 < auditTotal) auditOffset += 25; refreshAudit().catch(e => setHostMessage(e.message)); });
-  bootstrapHost();
+  refresh();
+  window.setInterval(refresh, 5000);
 })();
