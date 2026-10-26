@@ -1,0 +1,25 @@
+# Local Python environment and cache
+.venv/
+**/.venv/
+.qa-venv/
+**/.qa-venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Local secrets and databases
+.env
+.env.*.local
+*.db
+*.db-shm
+*.db-wal
+*.lookup-key
+data/
+
+# Backups and editor noise
+*backup*
+*.bak
+*.before*
+.vscode/
+.DS_Store
+Thumbs.db
