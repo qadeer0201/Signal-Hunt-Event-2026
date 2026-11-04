@@ -10,7 +10,8 @@
     formTeam: $("form-team"), teamName: $("team-name"), teamColour: $("team-colour-select"), teamSize: $("team-size"), teamCode: $("team-access-code"),
     teamMessage: $("team-action-message"), teamCreated: $("team-created-panel"), teamCreatedCode: $("team-created-code"), copyTeamCode: $("btn-copy-team-code"),
     formTimes: $("form-level-times"), timesContainer: $("level-times-container"), timesMessage: $("level-times-message"),
-    formRoute: $("form-team-level"), routeTeam: $("route-team"), routeLevel: $("route-level"), routeStation: $("route-station"),
+    sharedDForm: $("form-shared-station-d-code"), sharedDCode: $("shared-station-d-code"), sharedDStatus: $("shared-station-d-code-status"),
+    formRoute: $("form-team-level"), routeTeam: $("route-team"), routeLevel: $("route-level"), routeStation: $("route-station"), routeCodeLabel: $("route-code-label"),
     routeCode: $("route-code"), routeNotes: $("route-riddle-notes"), routePuzzleNote: $("route-puzzle-note"), routeMessage: $("route-action-message"), routesContainer: $("host-riddles-container"),
     modalRearm: $("modal-rearm"), rearmInput: $("rearm-confirm-input"), modalEventReset: $("modal-event-reset"), eventResetInput: $("event-reset-confirm-input"), auditTeam: $("audit-team-filter"), auditKind: $("audit-kind-filter"),
     modalEditTeam: $("modal-edit-team"), editTeamForm: $("form-edit-team"), editTeamName: $("edit-team-name"), editTeamColour: $("edit-team-colour"), editTeamSize: $("edit-team-size"), editTeamFeedback: $("edit-team-feedback"),
@@ -35,7 +36,7 @@
   let auditOffset = 0;
   let auditTotal = 0;
   let pendingGameAction = null;
-  let pendingTeamCsv = null, pendingRouteCsv = null, pendingRandomRoutes = null;
+  let pendingTeamCsv = null, pendingRouteCsv = null;
   let editingTeamId = null;
   const levelLabels = { 1: "Morse", 2: "Binary", 3: "FSK", 4: "Combined" };
   const statusLabels = {
@@ -84,18 +85,17 @@
     if (!overview) return ["Enter a valid organizer password first so the dashboard can load the current setup."];
     if (teams.length < minimum) blockers.push(`Create at least ${minimum} teams; currently ${teams.length} are registered.`);
     if (teams.length > maximum) blockers.push(`This event allows at most ${maximum} teams.`);
+    if (!overview.shared_station_d_code_configured) blockers.push("Configure the one shared Station D verification code.");
     for (const team of teams) {
       const byLevel = new Map((team.route || []).map(row => [Number(row.level), row]));
       const missing = [];
       for (let level = 1; level <= 4; level++) {
         const row = byLevel.get(level);
-        if (!row || !row.configured || !String(row.riddle_notes || "").trim()) missing.push(String(level));
+        const expected = "ABCD"[level - 1];
+        if (!row || !row.configured || !String(row.riddle_notes || "").trim()) missing.push(`Station ${expected}`);
+        else if (String(row.station_id || "").toUpperCase() !== expected) blockers.push(`${team.name}: Level ${level} must use website Station ${expected}.`);
       }
-      if (missing.length) blockers.push(`${team.name}: configure level(s) ${missing.join(", ")} with riddle notes and envelope codes.`);
-      const stations = [...byLevel.values()].map(row => String(row.station_id || "").toUpperCase());
-      if (stations.length === 4 && (new Set(stations).size !== 4 || !["A", "B", "C", "D"].every(id => stations.includes(id)))) {
-        blockers.push(`${team.name}: assign internal markers A, B, C and D exactly once each.`);
-      }
+      if (missing.length) blockers.push(`${team.name}: configure ${missing.join(", ")} with private physical-location/riddle notes and the required verification code setup.`);
     }
     return blockers;
   }
@@ -152,6 +152,7 @@
     if (!els.teamsGrid) return;
     let devices = 0, configuredRows = 0, completedLevels = 0;
     const colours = new Map((config?.available_colours || []).map(x => [x.id, x.colour]));
+    const colourNames = new Map((config?.available_colours || []).map(x => [x.id, x.name]));
     if (!teams.length) {
       els.teamsGrid.innerHTML = '<p class="host-note">No teams created yet. Create at least one team to prepare the game.</p>';
     } else {
@@ -170,10 +171,10 @@
         return `<article class="host-team-card">
           <div class="host-team-header"><div class="host-team-name-row"><span class="team-swatch" style="background:${escapeHtml(colours.get(team.colour) || "#3c4528")}"></span><strong class="host-team-title">${escapeHtml(team.name)}</strong></div><span class="team-badge ${badge[0]}">${badge[1]}</span></div>
           <div class="host-team-stats">
-            <div>Colour: <b>${escapeHtml(team.colour)}</b> · Team size: <b>${Number(team.team_size)}</b></div>
+            <div>Colour: <b>${escapeHtml(colourNames.get(team.colour) || team.colour)}</b> · Team size: <b>${Number(team.team_size)}</b></div>
             <div>Devices used: <b>${Number(team.participant_count || 0)}/${Number(team.team_size)}</b></div>
             <div>Levels completed: <b>${progress}/4</b> · Route set: <b>${Number(team.route_configured_count || 0)}/4</b></div>
-            <div>Organizer route (level:station): <b>${routeSummary}</b></div>
+            <div>Website station order: <b>${routeSummary}</b></div>
             ${team.eliminated_reason ? `<div>Reason: <b>${escapeHtml(team.eliminated_reason)}</b></div>` : ""}
           </div>
           <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
@@ -199,7 +200,8 @@
     els.routeTeam.innerHTML = "";
     const ph = document.createElement("option"); ph.value = ""; ph.textContent = "Select team"; els.routeTeam.appendChild(ph);
     (overview?.teams || []).forEach(team => {
-      const option = document.createElement("option"); option.value = String(team.id); option.textContent = `${team.name} (${team.colour})`; els.routeTeam.appendChild(option);
+      const colourName = (config?.available_colours || []).find(item => item.id === team.colour)?.name || team.colour;
+      const option = document.createElement("option"); option.value = String(team.id); option.textContent = `${team.name} (${colourName})`; els.routeTeam.appendChild(option);
     });
     if ((overview?.teams || []).some(t => String(t.id) === old)) els.routeTeam.value = old;
     populateRouteForm();
@@ -236,18 +238,20 @@
     const saved = teamId ? currentTeamRoute(teamId, level) : null;
     if (els.routeSaveStatus) els.routeSaveStatus.textContent = saved?.configured ? "Saved" : "Not saved yet";
     const puzzle = levelLabels[level] || "Puzzle";
-    if (els.routePuzzleNote) els.routePuzzleNote.textContent = `Level ${level} uses ${puzzle}. Set the organizer-only physical station marker and notes. Each team must use A, B, C and D once; participants will not see these markers or notes.`;
-    const team = (overview?.teams || []).find(t => Number(t.id) === teamId);
-    const usedStations = new Set((team?.route || []).filter(r => Number(r.level) !== level).map(r => r.station_id));
-    const oldStation = saved?.station_id || "A";
-    [...els.routeStation.options].forEach(option => { option.disabled = usedStations.has(option.value); });
-    els.routeStation.value = oldStation;
+    const websiteStation = "ABCD"[level - 1];
+    if (els.routePuzzleNote) els.routePuzzleNote.textContent = `Level ${level} (${puzzle}) is always website Station ${websiteStation}. Record the actual physical hiding place and clue details in the private notes; it does not change the participant sequence.`;
+    els.routeStation.value = websiteStation;
+    els.routeStation.disabled = true;
     els.routeNotes.value = saved?.riddle_notes || "";
     const routeKey = `${teamId}:${level}`;
-    els.routeCode.value = recentlySavedRouteKey === routeKey ? recentlySavedRouteCode : "";
-    els.routeCode.required = !(saved && saved.configured);
-    els.routeCode.placeholder = saved?.configured ? "Leave blank to keep saved code" : "Enter unique envelope code";
-    if (els.routeMessage) els.routeMessage.textContent = saved?.configured ? `Level ${level} is configured. The saved code is not retrievable; leave blank to retain it or enter a new unique code.` : "This level isn't configured yet. Set its code and private riddle notes.";
+    els.routeCode.value = level < 4 && recentlySavedRouteKey === routeKey ? recentlySavedRouteCode : "";
+    els.routeCode.disabled = level === 4;
+    els.routeCode.required = level < 4 && !(saved && saved.configured);
+    els.routeCode.placeholder = level === 4 ? "Use the shared Station D code configured above" : (saved?.configured ? "Leave blank to keep saved code" : "Enter this team's unique code");
+    if (els.routeCodeLabel) els.routeCodeLabel.textContent = level === 4 ? "STATION D CODE (SHARED — CONFIGURE ONCE ABOVE)" : `STATION ${websiteStation} TEAM-SPECIFIC VERIFICATION CODE`;
+    if (els.routeMessage) els.routeMessage.textContent = level === 4
+      ? "Save this team's physical location and riddle notes here. Do not enter a code; all teams use the shared Station D code configured above."
+      : (saved?.configured ? `Level ${level} is configured. The saved code is not retrievable; leave blank to retain it or enter a replacement code.` : "Set this team's code and private physical hiding-place/riddle notes.");
   }
 
   function renderLevelTimes(levels) {
@@ -266,9 +270,12 @@
       const routeRows = [1,2,3,4].map(level => {
         const route = currentTeamRoute(team.id, level);
         const set = Boolean(route?.configured);
-        return `<div class="riddle-item"><div class="riddle-item-info"><strong>LEVEL ${level} · ${levelLabels[level]} — ${set ? `STATION ${escapeHtml(route.station_id)}` : "NOT CONFIGURED"}</strong><small>${set ? escapeHtml(route.riddle_notes) : "Enter the physical riddle notes and unique envelope code."}</small></div><button type="button" class="btn btn-secondary btn-compact" data-edit-route-team="${Number(team.id)}" data-edit-route-level="${level}">${set ? "EDIT" : "SET UP"}</button></div>`;
+        const station = "ABCD"[level - 1];
+        const codeInfo = level === 4 ? (overview?.shared_station_d_code_configured ? "Shared Station D code is configured for every team." : "The shared Station D code still needs to be configured once above.") : "This team has its own verification code for this station.";
+        return `<div class="riddle-item"><div class="riddle-item-info"><strong>STATION ${station} · LEVEL ${level} · ${levelLabels[level]} — ${set ? "CONFIGURED" : "NOT CONFIGURED"}</strong><small>${set ? escapeHtml(route.riddle_notes) : "Enter the actual physical hiding place and private riddle notes."} ${escapeHtml(codeInfo)}</small></div><button type="button" class="btn btn-secondary btn-compact" data-edit-route-team="${Number(team.id)}" data-edit-route-level="${level}">${set ? "EDIT" : "SET UP"}</button></div>`;
       }).join("");
-      return `<div class="station-accordion"><div class="station-accordion-header"><span>${escapeHtml(team.name)} · ${escapeHtml(team.colour)}</span><small>${Number(team.route_configured_count || 0)}/4 CONFIGURED</small></div><div class="station-riddles-list">${routeRows}</div></div>`;
+      const colourName = (config?.available_colours || []).find(item => item.id === team.colour)?.name || team.colour;
+      return `<div class="station-accordion"><div class="station-accordion-header"><span>${escapeHtml(team.name)} · ${escapeHtml(colourName)}</span><small>${Number(team.route_configured_count || 0)}/4 CONFIGURED</small></div><div class="station-riddles-list">${routeRows}</div></div>`;
     }).join("");
     els.routesContainer.querySelectorAll("[data-edit-route-team]").forEach(button => button.addEventListener("click", () => {
       if (!selectRoute(button.dataset.editRouteTeam, button.dataset.editRouteLevel)) return;
@@ -337,6 +344,9 @@
       const data = await request("/api/admin/overview");
       overview = data; config = data.config || config;
       renderTeams(data.teams || []);
+      if (els.sharedDStatus) els.sharedDStatus.textContent = data.shared_station_d_code_configured
+        ? "Configured. Every team uses this same final verification code; the code itself is not displayed again."
+        : "Not configured. Set one shared code before starting the game.";
       renderLevelTimes(data.level_settings || config.level_times || []);
       renderRouteList(data.teams || []);
       populateAuditTeams(data.teams || []);
@@ -488,6 +498,7 @@
         if (els.teamCode) els.teamCode.value = "";
         if (els.routeNotes) els.routeNotes.value = "";
         if (els.routeCode) els.routeCode.value = "";
+        if (els.sharedDCode) els.sharedDCode.value = "";
         recentlySavedRouteCode = "";
         recentlySavedRouteKey = "";
         if (els.message) els.message.textContent = "Organizer password cleared. Private route details are hidden.";
@@ -608,37 +619,41 @@
     try { const result = await uploadCsv("/api/admin/routes/import/confirm", pendingRouteCsv, `?replace_existing=${replace}`); $("route-csv-feedback").textContent = `Imported ${result.imported} route records.`; $("route-csv-confirm").disabled = true; pendingRouteCsv = null; await refresh(); }
     catch (error) { $("route-csv-feedback").textContent = error.message; }
   });
-  async function generateRandomPreview() {
+
+
+  if (els.sharedDForm) els.sharedDForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const code = els.sharedDCode?.value.trim() || "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,31}$/.test(code)) {
+      if (els.sharedDStatus) els.sharedDStatus.textContent = "Use 8–32 letters, numbers, hyphens or underscores, with no spaces.";
+      els.sharedDCode?.focus();
+      return;
+    }
+    const button = $("btn-save-shared-station-d-code");
+    if (button) button.disabled = true;
     try {
-      const data = await request("/api/admin/routes/random/preview", { method: "POST", body: "{}" }); pendingRandomRoutes = data.preview;
-      const labels = ["Morse", "Binary ASCII", "FSK", "Combined"];
-      $("route-random-preview").innerHTML = `<table class="host-log-table"><thead><tr><th>Team</th>${labels.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${data.preview.map(team => `<tr><td>${escapeHtml(team.team_name)}</td>${team.stations.map(station => `<td>${escapeHtml(station)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-      $("route-random-feedback").textContent = "Preview generated. Confirming replaces saved station assignments while preserving envelope codes and organizer notes.";
-      $("route-random-regenerate").disabled = false; $("route-random-confirm").disabled = false;
-    } catch (error) { pendingRandomRoutes = null; $("route-random-feedback").textContent = error.message; }
-  }
-  $("route-random-generate")?.addEventListener("click", generateRandomPreview);
-  $("route-random-regenerate")?.addEventListener("click", generateRandomPreview);
-  $("route-random-confirm")?.addEventListener("click", async () => {
-    if (!pendingRandomRoutes || !window.confirm("Save these station assignments? This replaces saved station assignments while preserving existing envelope codes and organizer notes.")) return;
-    try { await request("/api/admin/routes/random/confirm", { method: "POST", body: JSON.stringify({ assignments: pendingRandomRoutes }) }); $("route-random-feedback").textContent = "Balanced station assignments saved. Envelope codes and organizer notes were preserved."; pendingRandomRoutes = null; $("route-random-confirm").disabled = true; await refresh(); }
-    catch (error) { $("route-random-feedback").textContent = error.message; }
+      const result = await request("/api/admin/shared-station-d-code", { method: "PUT", body: JSON.stringify({ code }) });
+      els.sharedDCode.value = "";
+      if (els.sharedDStatus) els.sharedDStatus.textContent = result.message || "Shared Station D code saved. Keep it private and print it inside the single final envelope.";
+      await refresh();
+    } catch (error) {
+      if (els.sharedDStatus) els.sharedDStatus.textContent = error.message;
+    } finally { if (button) button.disabled = false; }
   });
 
   if (els.routeTeam) els.routeTeam.addEventListener("change", handleRouteSelectionChange);
   if (els.routeLevel) els.routeLevel.addEventListener("change", handleRouteSelectionChange);
   const markRouteDirty = () => { routeFormDirty = true; if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Unsaved changes"; };
-  if (els.routeStation) els.routeStation.addEventListener("change", markRouteDirty);
   if (els.routeNotes) els.routeNotes.addEventListener("input", markRouteDirty);
   if (els.routeCode) els.routeCode.addEventListener("input", markRouteDirty);
   if (els.formRoute) els.formRoute.addEventListener("submit", async event => {
     event.preventDefault();
     if (!els.password.value.trim()) { els.routeMessage.textContent = "Enter the organizer password first."; els.password.focus(); return; }
-    const teamId = Number(els.routeTeam.value), level = Number(els.routeLevel.value), stationId = els.routeStation.value;
-    const notes = els.routeNotes.value.trim(), envelopeCode = els.routeCode.value.trim();
-    if (!teamId || !notes) { els.routeMessage.textContent = "Select a team and enter the physical riddle notes."; return; }
+    const teamId = Number(els.routeTeam.value), level = Number(els.routeLevel.value), stationId = "ABCD"[Number(els.routeLevel.value) - 1];
+    const notes = els.routeNotes.value.trim(), envelopeCode = level < 4 ? els.routeCode.value.trim() : "";
+    if (!teamId || !notes) { els.routeMessage.textContent = "Select a team and enter the actual physical hiding place plus private riddle notes."; return; }
     const saved = currentTeamRoute(teamId, level);
-    if (!envelopeCode && !(saved && saved.configured)) { els.routeMessage.textContent = "Enter a unique envelope verification code for this level."; return; }
+    if (level < 4 && !envelopeCode && !(saved && saved.configured)) { els.routeMessage.textContent = "Enter this team's unique verification code for Stations A, B or C."; return; }
     const payload = { station_id: stationId, riddle_notes: notes };
     if (envelopeCode) payload.envelope_code = envelopeCode;
     const button = $("btn-save-team-level"); button.disabled = true;
@@ -652,10 +667,13 @@
         recentlySavedRouteKey = `${teamId}:${level}`;
         els.routeCode.value = envelopeCode;
         els.routeCode.type = "text";
-        els.routeMessage.textContent = `Level ${level} setup saved. Copy this envelope code into your organizer sheet and print it inside this team's physical envelope. It is stored as a hash; you must keep this copy.`;
+        els.routeMessage.textContent = `Station ${stationId} setup saved. Copy this team's code into your secure organizer sheet and print it inside the matching envelope. The website stores only a hash.`;
+      } else if (level === 4) {
+        els.routeCode.value = "";
+        els.routeMessage.textContent = "Station D physical-location and riddle notes saved. All teams use the single shared Station D code configured above.";
       } else {
         els.routeCode.value = "";
-        els.routeMessage.textContent = `Level ${level} setup saved. The previously saved code was retained. It cannot be retrieved; refer to your secure organizer sheet.`;
+        els.routeMessage.textContent = `Station ${stationId} setup saved. The previously saved team-specific code was retained; refer to your secure organizer sheet.`;
       }
       await refresh();
       els.routeTeam.value = String(teamId); els.routeLevel.value = String(level); populateRouteForm();

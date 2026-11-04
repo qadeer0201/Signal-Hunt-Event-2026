@@ -155,10 +155,10 @@
           </div>
         </div>
         <div class="station-grid" aria-label="Four hunt levels">
-          <article class="station-card paper-card"><div class="station-top"><span>LEVEL 01</span><strong class="station-name">MORSE CODE</strong></div><p>Decode the signal word, solve the physical riddle, and find your team's envelope.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>LEVEL 02</span><strong class="station-name">BINARY</strong></div><p>Read the encoded word, solve the next riddle, and verify the envelope code online.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>LEVEL 03</span><strong class="station-name">FSK</strong></div><p>Interpret the changing signal and follow the riddle to your next physical envelope.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>LEVEL 04</span><strong class="station-name">COMBINED</strong></div><p>Complete the final hunt level. Bring the final envelope back to Rooms 7 &amp; 8.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span>STATION A · LEVEL 01</span><strong class="station-name">MORSE CODE</strong></div><p>Decode the signal word, solve the physical riddle, and find your team's envelope.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span>STATION B · LEVEL 02</span><strong class="station-name">BINARY</strong></div><p>Read the encoded word, solve the next riddle, and verify the envelope code online.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span>STATION C · LEVEL 03</span><strong class="station-name">FSK</strong></div><p>Interpret the changing signal and follow the riddle to your next physical envelope.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span>STATION D · LEVEL 04</span><strong class="station-name">COMBINED</strong></div><p>Complete the final hunt level. Bring the final envelope back to Rooms 7 &amp; 8.</p></article>
         </div>
         <button type="button" class="btn btn-secondary btn-wide" data-page="home">← BACK TO HOME</button>
       </section>
@@ -221,13 +221,13 @@
       <section id="view-active-game" class="view" aria-labelledby="active-game-title" hidden>
         <div class="section-heading"><div><p class="section-kicker">LIVE TRANSMISSION</p><h2 id="active-game-title">THE HUNT IS LIVE</h2></div><span class="game-live-pill"><span></span> ACTIVE</span></div>
         <div class="game-progress-panel">
-          <div class="progress-topline"><span id="game-level-label">LEVEL 1 OF 4</span><span id="game-progress-count">0 / 4 LEVELS COMPLETE</span></div>
+          <div class="progress-topline"><span id="game-level-label">STATION A · LEVEL 1 OF 4</span><span id="game-progress-count">0 / 4 LEVELS COMPLETE</span></div>
           <div class="level-track" id="level-track" aria-label="Level progress"><span class="level-step is-current">01</span><span class="level-connector"></span><span class="level-step">02</span><span class="level-connector"></span><span class="level-step">03</span><span class="level-connector"></span><span class="level-step">04</span></div>
         </div>
         <div class="current-challenge paper-card">
           <div id="game-topic-icon" class="challenge-icon"><img src="assets/morse-icon.webp" alt=""></div>
           <p class="section-kicker">CURRENT LEVEL</p>
-          <h3 id="game-station-title">LEVEL 01</h3>
+          <h3 id="game-station-title">STATION A · LEVEL 01</h3>
           <p id="game-station-description">Find the physical envelope for your current level.</p>
           <div id="game-level-timer" class="game-level-timer" role="timer" aria-live="polite">TIMER STARTS WHEN THE ORGANIZER STARTS THE GAME</div>
           <div class="instruction-strip"><span aria-hidden="true">⌁</span><p id="game-instruction">Awaiting riddle transmission from server...</p></div>
@@ -238,12 +238,12 @@
 
       <!-- STATION ANSWER ENTRY -->
       <section id="view-station-code" class="view" aria-labelledby="station-code-title" hidden>
-        <div class="section-heading"><div><p class="section-kicker">ENVELOPE VERIFICATION</p><h2 id="station-code-title">ENTER ENVELOPE CODE</h2></div><span class="section-id" id="code-level-label">LEVEL 01</span></div>
+        <div class="section-heading"><div><p class="section-kicker">ENVELOPE VERIFICATION</p><h2 id="station-code-title">ENTER ENVELOPE CODE</h2></div><span class="section-id" id="code-level-label">STATION A · LEVEL 01</span></div>
         <div class="station-code-card paper-card">
           <div class="station-key-icon" aria-hidden="true">⌕</div>
           <p class="section-kicker">CLASSIFIED TRANSMISSION</p>
           <h3>SOLUTION VERIFICATION</h3>
-          <p>Find your team's physical envelope and enter the unique verification code printed inside.</p>
+          <p id="station-code-instruction">Enter the verification code printed inside your team's envelope.</p>
           <form id="station-code-form">
             <label for="station-code-input" class="field-label">ENVELOPE VERIFICATION CODE</label>
             <input id="station-code-input" class="text-input code-input" type="text" autocomplete="off" aria-describedby="station-code-message" placeholder="Enter envelope code…">
@@ -336,13 +336,13 @@
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <!-- Scripts -->
-  <script src="js/data.js"></script>
+  <script src="js/data.js?v=team-palette-20261104"></script>
   <script src="js/api.js?v=qa-cookie-session-1"></script>
   <script src="js/navigation.js"></script>
   <script src="js/auth.js?v=qa-cookie-session-1"></script>
   <script src="js/profile.js"></script>
   <script src="js/pages/knowledge.js"></script>
-  <script src="js/pages/game-flow.js?v=input-polling-final-2"></script>
+  <script src="js/pages/game-flow.js?v=station-sequence-shared-d-20261104"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

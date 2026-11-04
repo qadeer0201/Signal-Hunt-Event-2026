@@ -1,4 +1,4 @@
-"""Disposable HTTP regression for team/route CSV tools and balanced random routes."""
+"""Disposable HTTP regression for team/route CSV tools and fixed routes."""
 from __future__ import annotations
 
 import csv
@@ -65,8 +65,9 @@ def route_rows(teams):
     for index, (name, colour, _size, _team_code) in enumerate(teams):
         values = [name, colour]
         for level, station in enumerate("ABCD", start=1):
-            code = qa_suite.new_code("E")
-            codes[(index + 1, level)] = code
+            code = qa_suite.new_code("E") if level < 4 else ""
+            if level < 4:
+                codes[(index + 1, level)] = code
             note = f"QA note, team {index+1}, level {level}"
             if index == 0 and level == 1:
                 note = '=HYPERLINK("https://invalid.example")\ncontinued note'
@@ -93,7 +94,7 @@ def test_team_csv(server):
         (csv_text(TEAM_HEADERS, [("Bad", "not-a-colour", "3", "Abcdefgh123")]), "colour"),
         (csv_text(TEAM_HEADERS, [("Bad", "red", "6", "Abcdefgh123")]), "member"),
         (csv_text(TEAM_HEADERS, [("QA Team 1", "purple", "3", "Othercode123")]), "existing-name"),
-        (csv_text(TEAM_HEADERS, [("Other", "white", "3", teams[0][3])]), "existing-code"),
+        (csv_text(TEAM_HEADERS, [("Other", "grey", "3", teams[0][3])]), "existing-code"),
     ]
     for fixture, _label in cases:
         status, _ = form_upload(server, "/api/admin/teams/import/preview", fixture)
@@ -113,14 +114,14 @@ def test_team_csv(server):
 
 def test_routes_and_participant(server, teams, database):
     status, template = server.call("GET", "/api/admin/csv-template/routes", admin=True)
-    assert status == 200 and "A, B, C or D" in template and len(next(csv.reader(io.StringIO(template.lstrip("\ufeff").split("\n", 1)[1])))) == 14
+    assert status == 200 and "Website stations are fixed" in template and "shared Station D code" in template and len(next(csv.reader(io.StringIO(template.lstrip("\ufeff").split("\n", 1)[1])))) == 14
     rows, codes = route_rows(teams)
     valid = csv_text(ROUTE_HEADERS, rows)
     status, preview = form_upload(server, "/api/admin/routes/import/preview", valid)
     assert status == 200 and len(preview["preview"]) == 16
 
     bad_station = [list(row) for row in rows]; bad_station[0][2] = "CANTEEN"
-    bad_duplicate_code = [list(row) for row in rows]; bad_duplicate_code[0][5] = bad_duplicate_code[0][3]
+    bad_duplicate_code = [list(row) for row in rows]; bad_duplicate_code[0][6] = bad_duplicate_code[0][3]
     bad_unknown_team = [list(row) for row in rows]; bad_unknown_team[0][0] = "Unknown"
     bad_missing = [list(row) for row in rows]; bad_missing[0][4] = ""
     for fixture in (bad_station, bad_duplicate_code, bad_unknown_team, bad_missing):
@@ -133,6 +134,11 @@ def test_routes_and_participant(server, teams, database):
     assert status == 409, current
     status, result = form_upload(server, "/api/admin/routes/import/confirm?replace_existing=true", valid)
     assert status == 200 and result["imported"] == 16
+    shared_final_code = qa_suite.new_code("F")
+    status, shared_result = server.call("PUT", "/api/admin/shared-station-d-code", {"code": shared_final_code}, admin=True)
+    assert status == 200 and shared_result["configured"] is True
+    for team_id in range(1, 5):
+        codes[(team_id, 4)] = shared_final_code
 
     # Exercise spreadsheet-formula escaping on names and notes in the exported file.
     with sqlite3.connect(database) as c:
@@ -165,42 +171,51 @@ def test_routes_and_participant(server, teams, database):
     print("route CSV: valid preview/import/replacement, validation, safe export, participant verification and route confidentiality PASS")
 
 
-def test_generator(count: int, persist=False):
-    with tempfile.TemporaryDirectory(prefix=f"signal-hunt-routes-{count}-", ignore_cleanup_errors=True) as temp:
+def test_fixed_routes_and_shared_final_code(count: int):
+    with tempfile.TemporaryDirectory(prefix=f"signal-hunt-fixed-routes-{count}-", ignore_cleanup_errors=True) as temp:
         server = qa_suite.LocalServer("demo", Path(temp) / "routes.db")
         try:
-            team_ids = []
+            team_rows_created = []
+            team_level_codes = {}
             for index, colour in enumerate(COLOURS[:count]):
                 payload = {"name": f"Route Team {index+1}", "colour": colour, "code": qa_suite.new_code(), "team_size": 3}
                 status, result = server.call("POST", "/api/admin/teams", payload, admin=True)
                 assert status == 200, result
-                team_ids.append(result["id"])
+                team_id = result["id"]
+                team_rows_created.append((team_id, payload["code"], colour))
+                team_level_codes[team_id] = {}
                 for level, station in enumerate("ABCD", start=1):
-                    status, _ = server.call("PUT", f"/api/admin/teams/{result['id']}/levels/{level}", {"station_id": station, "riddle_notes": f"private note {index}-{level}", "envelope_code": qa_suite.new_code("E")}, admin=True)
-                    assert status == 200
-            with sqlite3.connect(Path(temp) / "routes.db") as db:
-                before = db.execute("SELECT team_id,level,station_id,envelope_code_hash,riddle_notes FROM team_levels ORDER BY team_id,level").fetchall()
-            for _ in range(20):
-                status, response = server.call("POST", "/api/admin/routes/random/preview", {}, admin=True)
-                assert status == 200
-                assignments = response["preview"]
-                assert len(assignments) == count and {item["team_id"] for item in assignments} == set(team_ids)
-                assert all(len(item["stations"]) == 4 and set(item["stations"]) == set("ABCD") for item in assignments)
-                for level in range(4):
-                    stations = [item["stations"][level] for item in assignments]
-                    assert max(stations.count(s) for s in "ABCD") - min(stations.count(s) for s in "ABCD") <= 1
-            with sqlite3.connect(Path(temp) / "routes.db") as db:
-                assert db.execute("SELECT team_id,level,station_id,envelope_code_hash,riddle_notes FROM team_levels ORDER BY team_id,level").fetchall() == before, "preview mutated persisted route assignments"
-            if persist:
-                status, response = server.call("POST", "/api/admin/routes/random/confirm", {"assignments": assignments}, admin=True)
-                assert status == 200, response
-                with sqlite3.connect(Path(temp) / "routes.db") as db:
-                    after = db.execute("SELECT team_id,level,station_id,envelope_code_hash,riddle_notes FROM team_levels ORDER BY team_id,level").fetchall()
-                assert [(r[0], r[1], r[3], r[4]) for r in before] == [(r[0], r[1], r[3], r[4]) for r in after]
-            else:
-                malformed = {"assignments": [{"team_id": team_ids[0], "stations": ["A", "B", "B", "D"]}]}
-                assert server.call("POST", "/api/admin/routes/random/confirm", malformed, admin=True)[0] == 422
-            print(f"balanced generator: {count} teams × 20 trials; uniqueness, balance, no-preview-write" + (" and station-only persistence" if persist else " and malformed input rejection") + " PASS")
+                    setup = {"station_id": station, "riddle_notes": f"private location/note {index}-{level}"}
+                    if level < 4:
+                        setup["envelope_code"] = qa_suite.new_code("E")
+                        team_level_codes[team_id][level] = setup["envelope_code"]
+                    status, result = server.call("PUT", f"/api/admin/teams/{team_id}/levels/{level}", setup, admin=True)
+                    assert status == 200, result
+            shared_code = qa_suite.new_code("F")
+            status, result = server.call("PUT", "/api/admin/shared-station-d-code", {"code": shared_code}, admin=True)
+            assert status == 200, result
+            overview = server.call("GET", "/api/admin/overview", admin=True)[1]
+            assert overview["shared_station_d_code_configured"] is True
+            for team in overview["teams"]:
+                assert [route["station_id"] for route in team["route"]] == list("ABCD")
+            assert server.call("POST", "/api/admin/routes/random/preview", {}, admin=True)[0] == 410
+            assert server.call("POST", "/api/admin/routes/random/confirm", {"assignments": []}, admin=True)[0] == 410
+
+            # Two different teams independently submit the same Station D code;
+            # their A/B/C codes remain different and team-specific.
+            assert server.call("POST", "/api/admin/game/start", admin=True)[0] == 200
+            for index, (team_id, login_code, colour) in enumerate(team_rows_created[:min(2, count)]):
+                device = f"fixed-route-device-{index}"
+                login_status, login_data = server.call("POST", "/api/login", {"code": login_code, "colour": colour, "device_id": device})
+                assert login_status == 200, login_data
+                for level in range(1, 4):
+                    status, submitted = server.call("POST", "/api/submit", {"code": login_code, "device_id": device, "envelope_code": team_level_codes[team_id][level]})
+                    assert status == 200 and submitted.get("correct") is True, (team_id, level, submitted)
+                status, submitted = server.call("POST", "/api/submit", {"code": login_code, "device_id": device, "envelope_code": shared_code})
+                assert status == 200 and submitted.get("correct") is True, (team_id, "Station D", submitted)
+                current_status, current = server.call("GET", "/api/team/current", headers={"X-Team-Code": login_code, "X-Device-ID": device})
+                assert current_status == 200 and current["progress"]["completed"] is True
+            print(f"fixed route model: {count} teams, fixed A→B→C→D labels, one shared D code, random route endpoints disabled PASS")
         finally:
             server.stop()
 
@@ -216,6 +231,9 @@ def test_ten_team_csv():
             status, result = form_upload(server, "/api/admin/teams/import/confirm", csv_text(TEAM_HEADERS, rows))
             assert status == 200 and result["imported"] == 10
             assert len(server.call("GET", "/api/admin/overview", admin=True)[1]["teams"]) == 10
+            shared_code = qa_suite.new_code("F")
+            shared_status, shared_result = server.call("PUT", "/api/admin/shared-station-d-code", {"code": shared_code}, admin=True)
+            assert shared_status == 200, shared_result
             with sqlite3.connect(database) as db:
                 db.execute("UPDATE game_state SET status='active' WHERE id=1")
             status, _ = server.call("POST", "/api/admin/event/reset", {"confirm": "RESET EVENT"}, admin=True)
@@ -227,17 +245,22 @@ def test_ten_team_csv():
             status, reset = server.call("POST", "/api/admin/event/reset", {"confirm": "RESET EVENT"}, admin=True)
             assert status == 200, reset
             backup = Path(temp) / "backups" / reset["backup_file"]
-            backup_key = Path(str(backup) + ".lookup-key")
-            assert backup.is_file() and backup_key.read_bytes() == key_before
-            with sqlite3.connect(backup) as db:
-                assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-                assert db.execute("SELECT COUNT(*) FROM teams").fetchone()[0] == 10
-                assert db.execute("SELECT COUNT(*) FROM private_meta WHERE key='lookup_key_fingerprint'").fetchone()[0] == 1
+            key_after = Path(str(database) + ".lookup-key").read_bytes()
+            assert backup.is_file() and key_after == key_before
+            snapshot = json.loads(backup.read_text(encoding="utf-8"))
+            snapshot_tables = snapshot["tables"]
+            assert len(snapshot_tables["teams"]) == 10
+            assert any(row["key"] == "lookup_key_fingerprint" for row in snapshot_tables["private_meta"])
+            assert any(row["key"] == "shared_station_d_code_hash" for row in snapshot_tables["private_meta"])
             with sqlite3.connect(database) as db:
                 assert db.execute("SELECT COUNT(*) FROM teams").fetchone()[0] == 0
                 assert db.execute("SELECT status FROM game_state WHERE id=1").fetchone()[0] == "waiting"
-            assert len(server.call("GET", "/api/admin/overview", admin=True)[1]["teams"]) == 0
-            print("event reset: active-state block, verified database/key backup, atomic setup reset and waiting state PASS")
+            login_status, login_data = server.call("POST", "/api/admin/login", {"password": qa_suite.PASSWORD})
+            assert login_status == 200 and login_data.get("csrf_token")
+            server.csrf = login_data["csrf_token"]
+            reset_overview = server.call("GET", "/api/admin/overview", admin=True)[1]
+            assert len(reset_overview["teams"]) == 0 and not reset_overview["shared_station_d_code_configured"]
+            print("event reset: active-state block, verified JSON snapshot, preserved lookup key, cleared shared final code and waiting state PASS")
             print("team CSV: exact 10-team event boundary PASS")
         finally:
             server.stop()
@@ -254,5 +277,5 @@ if __name__ == "__main__":
             server.stop()
     test_ten_team_csv()
     for size in (4, 5, 6, 10):
-        test_generator(size, persist=(size == 10))
-    print("Bulk tools and randomized routes regression PASS")
+        test_fixed_routes_and_shared_final_code(size)
+    print("Bulk tools and fixed-route/shared-final-code regression PASS")

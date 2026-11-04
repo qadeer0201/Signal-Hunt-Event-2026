@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PYTHON = sys.executable
 PASSWORD = "Q" + secrets.token_urlsafe(24)
-COLOURS = ["red", "blue", "green", "yellow", "orange", "purple", "cyan", "white", "silver", "gold"]
+COLOURS = ["black", "red", "navy_blue", "yellow", "orange", "green", "purple", "grey", "brown", "peach"]
 
 
 def new_code(prefix="Q"):
@@ -38,7 +38,8 @@ class LocalServer:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
         env = os.environ.copy()
         env.update({"EVENT_PROFILE": profile, "DATABASE_PATH": str(db), "ADMIN_PASSWORD": PASSWORD,
-                    "STRICT_SECURITY": "1", "FRONTEND_DIR": str(ROOT / "Frontend"), "MAX_TEAMS": "10"})
+                    "STRICT_SECURITY": "1", "FRONTEND_DIR": str(ROOT / "frontend"), "MAX_TEAMS": "10",
+                    "BACKUP_DIRECTORY": str(db.parent / "backups")})
         self.process = subprocess.Popen([PYTHON, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                                          "--port", str(self.port)], cwd=ROOT / "Backend", env=env,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -115,15 +116,15 @@ def run_profile(profile: str, target_teams: int):
             status, config = server.call("GET", "/api/config")
             record("clean database, profile, ten colours and limits", lambda: check(
                 status == 200 and config["event_label"].startswith("One Signal Hunt event") and len(config["available_colours"]) == 10
-                and config["min_teams"] == 4 and config["max_teams"] == 10 and config["max_participants"] == 50,
+                and config["min_teams"] == 1 and config["max_teams"] == 10 and config["max_participants"] == 50,
                 "unexpected profile configuration"))
             record("participant/host/static map routes", lambda: check(
                 all(server.call("GET", p)[0] == 200 for p in ["/", "/host.html", "/assets/campus-map.webp"]), "static route failed"))
             record("unauthorized host operation rejected", lambda: check(
                 server.call("POST", "/api/admin/game/start", anonymous=True)[0] == 401, "unauthenticated start accepted"))
             record("organizer session, CSRF and two-host limit", lambda: check_host_sessions(server))
-            record("below-minimum start rejected", lambda: check(
-                server.call("POST", "/api/admin/game/start", admin=True)[0] == 409, "start below 4 accepted"))
+            record("empty event start rejected", lambda: check(
+                server.call("POST", "/api/admin/game/start", admin=True)[0] == 409, "start without any registered teams accepted"))
             bad = {"name": "X", "colour": "unknown", "code": "bad", "team_size": 99}
             record("malformed team fields rejected", lambda: check(server.call("POST", "/api/admin/teams", bad, admin=True)[0] == 422,
                                                                    "invalid team fields accepted"))
@@ -136,9 +137,9 @@ def run_profile(profile: str, target_teams: int):
                 teams.append((data["id"], payload["code"], f"qa-device-{i+1}"))
             record(f"create {target_teams} teams with unique colours/codes", lambda: check(len(teams) == target_teams, "team count mismatch"))
             record("duplicate team name, colour and code rejected", lambda: check(
-                server.call("POST", "/api/admin/teams", {"name":"QA Team 1","colour":"gold","code":"unique-dupe-name","team_size":3}, admin=True)[0] == 409
-                and server.call("POST", "/api/admin/teams", {"name":"Other QA","colour":"red","code":"unique-dupe-colour","team_size":3}, admin=True)[0] == 409
-                and server.call("POST", "/api/admin/teams", {"name":"Other Team","colour":"gold","code":teams[0][1],"team_size":3}, admin=True)[0] == 409,
+                server.call("POST", "/api/admin/teams", {"name":"QA Team 1","colour":"brown","code":"unique-dupe-name","team_size":3}, admin=True)[0] == 409
+                and server.call("POST", "/api/admin/teams", {"name":"Other QA","colour":"black","code":"unique-dupe-colour","team_size":3}, admin=True)[0] == 409
+                and server.call("POST", "/api/admin/teams", {"name":"Other Team","colour":"brown","code":teams[0][1],"team_size":3}, admin=True)[0] == 409,
                 "duplicate accepted"))
             rotated_code = new_code("R")
             record("team code rotation and invalidation", lambda: check(
@@ -163,17 +164,26 @@ def run_profile(profile: str, target_teams: int):
                 server.call("GET", "/api/team/current", headers={"X-Team-Code":teams[1][1],"X-Device-ID":teams[0][2]})[0] == 401,
                 "cross-team device accepted"))
 
-            # Four fake level records for every test team; no production riddles/routes.
+            # Website stations are fixed A/B/C/D. A-C have team-specific codes;
+            # D has notes per team and one shared code configured once.
             envelope_codes = {}
             for idx, (team_id, _, _) in enumerate(teams):
                 for level, station in enumerate("ABCD", 1):
-                    envelope_code = new_code("E")
-                    envelope_codes[(team_id, level)] = envelope_code
-                    payload = {"station_id":station,"riddle_notes":f"TEST ONLY placeholder clue team {idx+1} level {level}",
-                               "envelope_code":envelope_code}
+                    payload = {"station_id":station,"riddle_notes":f"TEST ONLY private physical location and clue team {idx+1} level {level}"}
+                    if level < 4:
+                        envelope_code = new_code("E")
+                        envelope_codes[(team_id, level)] = envelope_code
+                        payload["envelope_code"] = envelope_code
                     code, _ = server.call("PUT", f"/api/admin/teams/{team_id}/levels/{level}", payload, admin=True)
                     check(code == 200, "route setup failed")
-            record("four puzzle levels configured and private", lambda: check(
+            shared_final_code = new_code("F")
+            shared_status, shared_result = server.call("PUT", "/api/admin/shared-station-d-code", {"code":shared_final_code}, admin=True)
+            check(shared_status == 200, f"shared Station D code setup failed: {shared_result}")
+            for team_id, _, _ in teams:
+                envelope_codes[(team_id, 4)] = shared_final_code
+            shared_collision = server.call("PUT", f"/api/admin/teams/{teams[0][0]}/levels/3", {"station_id":"C","riddle_notes":"replacement collision test","envelope_code":shared_final_code}, admin=True)
+            check(shared_collision[0] == 409, "shared final code was allowed as a per-team station code")
+            record("fixed A/B/C/D levels, private locations and one shared final code", lambda: check(
                 "TEST ONLY" not in json.dumps(server.call("GET", "/api/team/current", headers={"X-Team-Code":teams[0][1],"X-Device-ID":teams[0][2]})[1]),
                 "private organizer notes leaked"))
             record("start game and configure timer limits", lambda: check(

@@ -254,11 +254,12 @@ window.GameFlow = {
     const desc = document.getElementById("game-station-description");
     const instruction = document.getElementById("game-instruction");
     const icon = document.getElementById("game-topic-icon");
-    if (levelLabel) levelLabel.textContent = `LEVEL ${level} OF 4`;
+    const websiteStation = "ABCD"[level - 1];
+    if (levelLabel) levelLabel.textContent = `STATION ${websiteStation} · LEVEL ${level} OF 4`;
     if (progressCount) progressCount.textContent = `${state.completedLevels} / 4 LEVELS COMPLETE`;
-    if (title) title.textContent = `LEVEL ${String(level).padStart(2, "0")}`;
-    if (desc) desc.textContent = state.completed ? "All four levels verified" : "Find the physical envelope for your current level.";
-    if (instruction) instruction.textContent = state.completed ? "Return to Rooms 7 & 8 with your final envelope. A volunteer confirms finish order." : (state.currentLevelTimedOut ? "Your level timer expired. Ask the organizer whether an extension is available." : "Use the riddle in the physical envelope to discover the location. Find your team's envelope, then enter its unique verification code on this website.");
+    if (title) title.textContent = `STATION ${websiteStation} · LEVEL ${String(level).padStart(2, "0")}`;
+    if (desc) desc.textContent = state.completed ? "All four website stations verified" : `You are on website Station ${websiteStation}. The physical envelope location is given by your team's riddle.`;
+    if (instruction) instruction.textContent = state.completed ? "Return to Rooms 07 & 08 with your final envelope. A volunteer confirms finish order." : (state.currentLevelTimedOut ? "Your level timer expired. Ask the organizer whether an extension is available." : `Follow the riddle in your team's envelope. The website always shows Stations A, B, C and D in order; the physical hiding place may be different.`);
     if (icon) icon.innerHTML = `<img src="${station.icon}" alt="">`;
     const steps = document.querySelectorAll("#level-track .level-step");
     const connectors = document.querySelectorAll("#level-track .level-connector");
@@ -276,7 +277,13 @@ window.GameFlow = {
     const state = window.SignalHuntState;
     const label = document.getElementById("code-level-label");
     const input = document.getElementById("station-code-input");
-    if (label) label.textContent = `LEVEL ${Math.min(4, state.currentLevel)} OF 4`;
+    const level = Math.min(4, Math.max(1, Number(state.currentLevel || 1)));
+    const station = "ABCD"[level - 1];
+    if (label) label.textContent = `STATION ${station} · LEVEL ${level} OF 4`;
+    const instruction = document.getElementById("station-code-instruction");
+    if (instruction) instruction.textContent = level === 4
+      ? "Station D uses one shared final verification code. Every team enters the same code from the single final envelope."
+      : `Enter the verification code printed inside your team's envelope for Station ${station}. Codes for Stations A, B and C are specific to each team.`;
     if (input) { input.placeholder = window.SignalHuntData.copy.stationPlaceholder; this.syncCodeEntryState(); if (focus && !input.disabled) input.focus(); }
   },
 
@@ -320,7 +327,7 @@ window.GameFlow = {
       const successName = document.getElementById("success-station-name");
       const successProgress = document.getElementById("success-progress");
       const continueButton = document.getElementById("continue-game");
-      if (successLevel) successLevel.textContent = `LEVEL ${Math.min(4, levelBeingSubmitted)} VERIFIED`;
+      if (successLevel) successLevel.textContent = `STATION ${"ABCD"[Math.min(4, levelBeingSubmitted) - 1]} VERIFIED`;
       if (successName) successName.textContent = "ENVELOPE CODE ACCEPTED";
       if (successProgress) successProgress.textContent = `${state.completedLevels} / 4 LEVELS COMPLETE`;
       if (continueButton) continueButton.textContent = state.completed ? "RETURN TO FINISH ROOM →" : "CONTINUE TO NEXT LEVEL →";

@@ -35,16 +35,16 @@ MAX_MEMBERS_PER_TEAM = 5
 MIN_MEMBERS_PER_TEAM = 1
 
 TEAM_PALETTE = [
-    {"id": "red", "name": "Red", "colour": "#c93636", "icon": "⚑"},
-    {"id": "blue", "name": "Blue", "colour": "#233e65", "icon": "◈"},
-    {"id": "green", "name": "Green", "colour": "#26794b", "icon": "❖"},
-    {"id": "yellow", "name": "Yellow", "colour": "#e6c83d", "icon": "✦"},
-    {"id": "orange", "name": "Orange", "colour": "#e87832", "icon": "ϟ"},
-    {"id": "purple", "name": "Purple", "colour": "#743bb0", "icon": "✧"},
-    {"id": "cyan", "name": "Cyan", "colour": "#20aeb9", "icon": "⬡"},
-    {"id": "white", "name": "White", "colour": "#f1f0e7", "icon": "◇"},
-    {"id": "silver", "name": "Silver", "colour": "#aeb4be", "icon": "⌘"},
-    {"id": "gold", "name": "Gold", "colour": "#c79b25", "icon": "◉"},
+    {"id": "black", "name": "Black", "colour": "#171717", "icon": "◼"},
+    {"id": "red", "name": "Red", "colour": "#b92328", "icon": "⚑"},
+    {"id": "navy_blue", "name": "Navy Blue", "colour": "#173e61", "icon": "◈"},
+    {"id": "yellow", "name": "Yellow", "colour": "#f0c52f", "icon": "✦"},
+    {"id": "orange", "name": "Orange", "colour": "#e96b25", "icon": "ϟ"},
+    {"id": "green", "name": "Green", "colour": "#188343", "icon": "❖"},
+    {"id": "purple", "name": "Purple", "colour": "#6230a2", "icon": "✧"},
+    {"id": "grey", "name": "Grey", "colour": "#929292", "icon": "◇"},
+    {"id": "brown", "name": "Brown", "colour": "#573321", "icon": "⌘"},
+    {"id": "peach", "name": "Peach", "colour": "#f09280", "icon": "◉"},
 ]
 LEVELS = {
     1: {"puzzle_type": "Morse", "default_minutes": 15},
@@ -436,9 +436,23 @@ def init_db() -> None:
             c.execute("ALTER TABLE teams ADD COLUMN team_size INTEGER NOT NULL DEFAULT 1")
         if "eliminated_reason" not in team_cols:
             c.execute("ALTER TABLE teams ADD COLUMN eliminated_reason TEXT NOT NULL DEFAULT ''")
-        # Upgrade the former palette IDs one-to-one to the ten event-approved colours.
-        for old_colour, new_colour in (("black", "white"), ("navy", "blue"), ("grey", "silver"), ("brown", "gold"), ("peach", "cyan")):
-            c.execute("UPDATE teams SET colour=? WHERE colour=?", (new_colour, old_colour))
+        # Migrate the previous ten-colour palette without changing team names,
+        # login hashes, registrations or team IDs. Temporary values avoid UNIQUE
+        # collisions while colour IDs are being replaced.
+        colour_migrations = {"blue": "navy_blue", "cyan": "peach", "white": "black", "silver": "grey", "gold": "brown", "navy": "navy_blue"}
+        legacy_rows = c.execute("SELECT id,colour FROM teams").fetchall()
+        for row in legacy_rows:
+            old_colour = str(row["colour"]).lower()
+            if old_colour in colour_migrations:
+                c.execute("UPDATE teams SET colour=? WHERE id=?", (f"__palette_migration_{row['id']}__", row["id"]))
+        for row in legacy_rows:
+            old_colour = str(row["colour"]).lower()
+            if old_colour in colour_migrations:
+                c.execute("UPDATE teams SET colour=? WHERE id=?", (colour_migrations[old_colour], row["id"]))
+        # Website station labels are fixed by level: Level 1=A, 2=B, 3=C, 4=D.
+        # Actual envelope locations remain in organizer-only riddle/location notes.
+        for level, station in enumerate("ABCD", start=1):
+            c.execute("UPDATE team_levels SET station_id=? WHERE level=?", (station, level))
         if "code_lookup_hash" not in team_cols:
             c.execute("ALTER TABLE teams ADD COLUMN code_lookup_hash TEXT")
             c.execute("UPDATE teams SET code_lookup_hash=code_hash WHERE code_lookup_hash IS NULL")
@@ -446,6 +460,9 @@ def init_db() -> None:
         if "envelope_code_lookup_hash" not in level_cols:
             c.execute("ALTER TABLE team_levels ADD COLUMN envelope_code_lookup_hash TEXT")
             c.execute("UPDATE team_levels SET envelope_code_lookup_hash=envelope_code_hash WHERE envelope_code_lookup_hash IS NULL")
+        # Level 4 no longer has a per-team code. A single protected shared code
+        # is configured once by the organizer below; old D hashes are obsolete.
+        c.execute("UPDATE team_levels SET envelope_code_hash=NULL,envelope_code_lookup_hash=NULL WHERE level=4")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_teams_code_lookup ON teams(code_lookup_hash)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_levels_code_lookup ON team_levels(envelope_code_lookup_hash)")
         fingerprint = hashlib.sha256(get_lookup_key()).hexdigest()
@@ -547,7 +564,8 @@ def get_team_by_code(c: DatabaseConnection, value: str) -> Optional[DatabaseRow]
     return None
 
 
-def code_exists(c: DatabaseConnection, value: str, exclude_team: Optional[int] = None, exclude_level: Optional[tuple[int, int]] = None) -> bool:
+def code_exists(c: DatabaseConnection, value: str, exclude_team: Optional[int] = None,
+                exclude_level: Optional[tuple[int, int]] = None, include_shared: bool = True) -> bool:
     fingerprint = code_lookup_hash(value)
     team = c.execute("SELECT id,code_hash FROM teams WHERE code_lookup_hash=?", (fingerprint,)).fetchone()
     if not team:
@@ -557,7 +575,18 @@ def code_exists(c: DatabaseConnection, value: str, exclude_team: Optional[int] =
     level = c.execute("SELECT team_id,level,envelope_code_hash FROM team_levels WHERE envelope_code_lookup_hash=?", (fingerprint,)).fetchone()
     if not level:
         level = c.execute("SELECT team_id,level,envelope_code_hash FROM team_levels WHERE envelope_code_lookup_hash=?", (code_hash(value),)).fetchone()
-    return bool(level and exclude_level != (level["team_id"], level["level"]) and verify_secret_code(value, level["envelope_code_hash"]))
+    if level and exclude_level != (level["team_id"], level["level"]) and verify_secret_code(value, level["envelope_code_hash"]):
+        return True
+    if include_shared:
+        shared = c.execute("SELECT value FROM private_meta WHERE key='shared_station_d_code_hash'").fetchone()
+        if shared and verify_secret_code(value, shared["value"]):
+            return True
+    return False
+
+
+def shared_station_d_code_hash(c: DatabaseConnection) -> Optional[str]:
+    row = c.execute("SELECT value FROM private_meta WHERE key='shared_station_d_code_hash'").fetchone()
+    return row["value"] if row else None
 
 
 def require_registered_device(c: DatabaseConnection, team_id: int, device_id: Optional[str]) -> None:
@@ -820,6 +849,18 @@ class TeamLevelConfig(BaseModel):
         return value
 
 
+class SharedStationDCodeUpdate(BaseModel):
+    code: str = Field(min_length=8, max_length=32)
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, value: str) -> str:
+        value = code_normalize(value)
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", value):
+            raise ValueError("Use 8–32 characters: letters, numbers, hyphens or underscores; no spaces")
+        return value
+
+
 class LevelSettingUpdate(BaseModel):
     duration_minutes: int = Field(ge=1, le=180)
 
@@ -880,10 +921,11 @@ def parse_csv_upload(content: bytes, expected: list[str]) -> CsvRows:
         raise HTTPException(422, "CSV contains malformed quoting or fields.")
 
 
-def validate_csv_rows(rows: CsvRows, expected: list[str]) -> CsvRows:
+def validate_csv_rows(rows: CsvRows, expected: list[str], optional_fields: Optional[set[str]] = None) -> CsvRows:
     valid = CsvRows(first_data_line=rows.first_data_line)
+    optional_fields = optional_fields or set()
     for line, row in enumerate(rows, start=rows.first_data_line):
-        if any(not row.get(key, "").strip() for key in expected):
+        if any(not row.get(key, "").strip() for key in expected if key not in optional_fields):
             raise HTTPException(422, f"CSV row {line}: every field is required.")
         valid.append(row)
     return valid
@@ -1210,20 +1252,29 @@ def submit_envelope(data: EnvelopeSubmission, request: Request):
             raise HTTPException(403, "Your time limit for this level has expired. Contact the organizer.")
         level = int(progress["current_level"])
         row = c.execute("SELECT * FROM team_levels WHERE team_id=? AND level=?", (team_id, level)).fetchone()
-        if not row or not row["envelope_code_hash"]:
-            raise HTTPException(409, "The organizer has not configured this team's envelope code yet.")
-        submit_key = f"envelope_submit_{team_id}"
+        if not row or not row["riddle_notes"].strip():
+            raise HTTPException(409, "The organizer has not configured this team's current level yet.")
+        if level == 4:
+            expected_hash = shared_station_d_code_hash(c)
+            if not expected_hash:
+                raise HTTPException(409, "The organizer has not configured the shared Station D verification code yet.")
+        else:
+            expected_hash = row["envelope_code_hash"]
+            if not expected_hash:
+                raise HTTPException(409, "The organizer has not configured this team's envelope code yet.")
+        submit_key = "envelope_submit_shared_station_d" if level == 4 else f"envelope_submit_{team_id}"
         if not rate_limiter.is_allowed(submit_key, max_requests=20, window_seconds=60):
             raise HTTPException(429, "Too many code attempts. Pause and check the code on your envelope.")
-        correct = verify_secret_code(data.envelope_code, row["envelope_code_hash"])
+        correct = verify_secret_code(data.envelope_code, expected_hash)
         if not correct:
             log(c, team_id, "envelope_code_incorrect", f"Incorrect verification code attempt at level {level}")
             return {"correct": False, "message": "That envelope code is not correct for your team's current level. Check the envelope and try again.", "progress": progress}
 
-        if not row["envelope_code_hash"].startswith("pbkdf2_sha256$"):
-            c.execute("UPDATE team_levels SET envelope_code_hash=?,envelope_code_lookup_hash=? WHERE id=?", (hash_secret_code(data.envelope_code), code_lookup_hash(data.envelope_code), row["id"]))
-        elif row["envelope_code_lookup_hash"] != code_lookup_hash(data.envelope_code):
-            c.execute("UPDATE team_levels SET envelope_code_lookup_hash=? WHERE id=?", (code_lookup_hash(data.envelope_code), row["id"]))
+        if level < 4:
+            if not row["envelope_code_hash"].startswith("pbkdf2_sha256$"):
+                c.execute("UPDATE team_levels SET envelope_code_hash=?,envelope_code_lookup_hash=? WHERE id=?", (hash_secret_code(data.envelope_code), code_lookup_hash(data.envelope_code), row["id"]))
+            elif row["envelope_code_lookup_hash"] != code_lookup_hash(data.envelope_code):
+                c.execute("UPDATE team_levels SET envelope_code_lookup_hash=? WHERE id=?", (code_lookup_hash(data.envelope_code), row["id"]))
 
         stamp = now()
         elapsed = int(row["elapsed_seconds"] or 0)
@@ -1235,9 +1286,10 @@ def submit_envelope(data: EnvelopeSubmission, request: Request):
             next_row = c.execute("SELECT id FROM team_levels WHERE team_id=? AND level=?", (team_id, next_level)).fetchone()
             if next_row:
                 c.execute("UPDATE team_levels SET started_at=?, elapsed_seconds=0, updated_at=? WHERE team_id=? AND level=?", (stamp, stamp, team_id, next_level))
-        log(c, team_id, "level_completed", f"Envelope code verified; level {level} completed. Physical station marker {row['station_id']} is organizer-only.")
+        website_station = "ABCD"[level - 1]
+        log(c, team_id, "level_completed", f"Verification code accepted; website Station {website_station} completed.")
         new_progress = get_progress(c, team_id, state)
-        message = "Level verified. Follow the next physical riddle in your envelope." if level < 4 else "All four levels verified. Return to Rooms 7 & 8 with your final envelope. A physical volunteer confirms the official finish order."
+        message = f"Station {website_station} verified. Follow the next physical riddle in your envelope." if level < 4 else "Station D verified. Return to Rooms 07 & 08 with the final envelope. A physical volunteer confirms the official finish order."
         return {"correct": True, "message": message, "progress": new_progress}
 
 
@@ -1288,7 +1340,10 @@ def team_overview(c: DatabaseConnection, team: DatabaseRow, state: dict) -> dict
     progress = get_progress(c, team_id, state)
     levels = current_level_station_map(c, team_id)
     p_count = c.execute("SELECT COUNT(*) FROM participants WHERE team_id=?", (team_id,)).fetchone()[0]
-    configured = sum(1 for level in range(1, 5) if levels.get(level) and levels[level].get("envelope_code_hash") and levels[level].get("riddle_notes"))
+    shared_d_configured = bool(shared_station_d_code_hash(c))
+    configured = sum(1 for level in range(1, 5)
+                     if levels.get(level) and levels[level].get("riddle_notes")
+                     and ((level == 4 and shared_d_configured) or (level < 4 and levels[level].get("envelope_code_hash"))))
     return {
         "id": team_id,
         "name": team["name"],
@@ -1310,7 +1365,8 @@ def team_overview(c: DatabaseConnection, team: DatabaseRow, state: dict) -> dict
                 "level": level,
                 "station_id": levels[level]["station_id"],
                 "riddle_notes": levels[level]["riddle_notes"],
-                "configured": bool(levels[level]["envelope_code_hash"]),
+                "configured": bool(levels[level]["riddle_notes"] and (shared_d_configured if level == 4 else levels[level]["envelope_code_hash"])),
+                "uses_shared_code": level == 4,
                 "completed": bool(levels[level]["completed_at"]),
                 "updated_at": levels[level]["updated_at"],
                 "puzzle_type": LEVELS[level]["puzzle_type"],
@@ -1336,6 +1392,7 @@ def admin_overview(request: Request):
             "teams": teams,
             "level_settings": levels,
             "events": events,
+            "shared_station_d_code_configured": bool(shared_station_d_code_hash(c)),
         }
 
 
@@ -1348,8 +1405,8 @@ def csv_template(kind: str, request: Request):
         comment = "# Replace or remove the example. Keep access codes private.\n"
     elif kind == "routes":
         headers = ROUTE_CSV_HEADERS
-        sample = ["Example Team", "red"] + [value for level in range(1,5) for value in ("ABCD"[level-1], f"ExampleLevel{level}Code123", "Example organizer note")]
-        comment = "# Replace or remove the example. Stations accept only A, B, C or D. Keep original codes privately for envelope preparation.\n"
+        sample = ["Example Team", "black"] + [value for level in range(1,5) for value in (("ABCD"[level-1]), (f"ExampleLevel{level}Code123" if level < 4 else ""), "Example private physical location and organizer note")]
+        comment = "# Replace or remove the example. Website stations are fixed: Level 1=A, 2=B, 3=C, 4=D. Leave the Level 4 envelope_code blank; configure the one shared Station D code separately in the organizer dashboard.\n"
     else:
         raise HTTPException(404, "Unknown CSV template.")
     output = io.StringIO(newline="")
@@ -1420,7 +1477,8 @@ async def confirm_team_import(request: Request):
 
 def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> list[tuple[int, int, str, str, str]]:
     teams = {row["name"].casefold(): row for row in c.execute("SELECT id,name,colour FROM teams")}
-    if len(teams) < 1 or len(rows) != len(teams): raise HTTPException(422, "Route CSV must contain exactly one row for every active team (at least one team is required).")
+    if len(teams) < 1 or len(rows) != len(teams):
+        raise HTTPException(422, "Route CSV must contain exactly one row for every registered team (at least one team is required).")
     prepared, seen_teams, seen_codes = [], set(), set()
     for line, row in enumerate(rows, start=rows.first_data_line):
         name = " ".join(row["team_name"].split()); key = name.casefold()
@@ -1429,28 +1487,36 @@ def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> 
         if key in seen_teams: raise HTTPException(422, f"CSV row {line}: duplicate team route row.")
         if row["team_colour"].lower() != team["colour"]: raise HTTPException(422, f"CSV row {line}: team colour does not match {team['name']}.")
         seen_teams.add(key)
-        stations = []
-        for level in range(1,5):
-            station = row[f"level_{level}_station"].upper()
-            code = code_normalize(row[f"level_{level}_envelope_code"])
+        for level in range(1, 5):
+            expected_station = "ABCD"[level - 1]
+            station = row[f"level_{level}_station"].strip().upper()
+            code = code_normalize(row.get(f"level_{level}_envelope_code", ""))
             notes = row[f"level_{level}_organizer_note"].strip()
-            if station not in STATIONS: raise HTTPException(422, f"CSV row {line}: level {level} station must be A, B, C or D.")
-            if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: level {level} envelope code must be 8–32 allowed characters.")
-            if not notes or len(notes) > 4000: raise HTTPException(422, f"CSV row {line}: level {level} organizer note is required (max 4000 characters).")
+            if station != expected_station:
+                raise HTTPException(422, f"CSV row {line}: Level {level} must use fixed website Station {expected_station}.")
+            if not notes or len(notes) > 4000:
+                raise HTTPException(422, f"CSV row {line}: level {level} organizer note is required (max 4000 characters).")
+            if level == 4:
+                if code:
+                    raise HTTPException(422, f"CSV row {line}: leave level_4_envelope_code blank. Configure the shared Station D code once in the organizer dashboard.")
+                prepared.append((team["id"], level, expected_station, "", notes))
+                continue
+            if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code):
+                raise HTTPException(422, f"CSV row {line}: level {level} envelope code must be 8–32 allowed characters.")
             lookup = code_lookup_hash(code)
             current = c.execute("SELECT envelope_code_hash FROM team_levels WHERE team_id=? AND level=?", (team["id"], level)).fetchone()
             replacing_same = bool(current and verify_secret_code(code, current["envelope_code_hash"]))
-            if lookup in seen_codes or (code_exists(c, code) and not replacing_same): raise HTTPException(409, f"CSV row {line}: level {level} envelope code conflicts with another code.")
-            seen_codes.add(lookup); stations.append(station)
-            prepared.append((team["id"], level, station, code, notes))
-        if len(set(stations)) != 4: raise HTTPException(422, f"CSV row {line}: assign A, B, C and D once each.")
+            if lookup in seen_codes or (code_exists(c, code, exclude_level=(team["id"], level)) and not replacing_same):
+                raise HTTPException(409, f"CSV row {line}: level {level} envelope code conflicts with another code.")
+            seen_codes.add(lookup)
+            prepared.append((team["id"], level, expected_station, code, notes))
     return prepared
 
 
 @app.post("/api/admin/routes/import/preview")
 async def preview_routes(request: Request):
     require_admin(request)
-    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS)
+    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS, {"level_4_envelope_code"})
     with connect() as c:
         prepared = validate_route_matrix(rows, c)
         return {"preview": [{"team_name": c.execute("SELECT name FROM teams WHERE id=?", (team_id,)).fetchone()[0], "level": level, "station": station, "organizer_note": notes} for team_id, level, station, code, notes in prepared], "replaces_existing": bool(c.execute("SELECT COUNT(*) FROM team_levels").fetchone()[0])}
@@ -1459,7 +1525,7 @@ async def preview_routes(request: Request):
 @app.post("/api/admin/routes/import/confirm")
 async def confirm_routes(request: Request, replace_existing: bool = Query(default=False)):
     require_admin(request)
-    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS)
+    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS, {"level_4_envelope_code"})
     with connect() as c:
         require_game_waiting_or_finished(c)
         c.execute("BEGIN IMMEDIATE")
@@ -1469,7 +1535,7 @@ async def confirm_routes(request: Request, replace_existing: bool = Query(defaul
         if existing:
             c.execute("DELETE FROM team_levels")
         for team_id, level, station, code, notes in prepared:
-            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)", (team_id, level, station, notes, hash_secret_code(code), code_lookup_hash(code), now()))
+            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)", (team_id, level, station, notes, hash_secret_code(code) if code else None, code_lookup_hash(code) if code else None, now()))
         log(c, None, "routes_csv_imported", f"Imported {len(prepared)} route records; replace={bool(existing)}.")
     return {"imported": len(prepared)}
 
@@ -1485,7 +1551,7 @@ def export_routes(request: Request):
             values = [spreadsheet_safe(team["name"]), team["colour"]]
             for level in range(1,5):
                 row = levels.get(level)
-                values.extend([row["station_id"], "", spreadsheet_safe(row["riddle_notes"])] if row else ["", "", ""])
+                values.extend(["ABCD"[level-1], "" if level == 4 else "", spreadsheet_safe(row["riddle_notes"])] if row else ["ABCD"[level-1], "", ""])
             writer.writerow(values)
     return Response(output.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=signal-hunt-route-matrix.csv"})
 
@@ -1493,65 +1559,13 @@ def export_routes(request: Request):
 @app.post("/api/admin/routes/random/preview")
 def random_routes_preview(request: Request):
     require_admin(request)
-    with connect() as c:
-        teams = c.execute("SELECT id,name FROM teams ORDER BY id").fetchall()
-        if len(teams) < 1 or len(teams) > MAX_TEAMS: raise HTTPException(409, f"Create 1–{MAX_TEAMS} teams before generating routes.")
-        rng = secrets.SystemRandom()
-        base = rng.sample(["A", "B", "C", "D"], 4)
-        offsets = list(range(4)) * (len(teams) // 4) + rng.sample(list(range(4)), len(teams) % 4)
-        rng.shuffle(offsets)
-        assignments = {}
-        # Cyclic shifts of one permutation form a Latin square: every block of four
-        # teams is balanced at every level, and a partial block differs by at most one.
-        for team, offset in zip(rng.sample(list(teams), len(teams)), offsets):
-            assignments[team["id"]] = [base[(level + offset) % 4] for level in range(4)]
-        return {"preview": [{"team_id": team["id"], "team_name": team["name"], "stations": assignments[team["id"]]} for team in teams]}
-
-
-def spreadsheet_safe(value: str) -> str:
-    text = str(value or "")
-    probe = text.lstrip(" \t\r\n")
-    if text.startswith(("\t", "\r")) or probe.startswith(("=", "+", "-", "@")):
-        return "'" + text
-    return text
-
-
-class RandomRouteAssignment(BaseModel):
-    team_id: int = Field(ge=1)
-    stations: list[str] = Field(min_length=4, max_length=4)
-
-    @field_validator("stations")
-    @classmethod
-    def validate_stations(cls, values: list[str]) -> list[str]:
-        if len(set(values)) != 4 or set(values) != STATIONS:
-            raise ValueError("Each route must contain A, B, C and D exactly once.")
-        return values
-
-
-class RandomRoutesConfirm(BaseModel):
-    assignments: list[RandomRouteAssignment]
+    raise HTTPException(410, "Random route mixing is disabled. Every team follows website Stations A, B, C and D in order.")
 
 
 @app.post("/api/admin/routes/random/confirm")
-def random_routes_confirm(data: RandomRoutesConfirm, request: Request):
+def random_routes_confirm(request: Request):
     require_admin(request)
-    with connect() as c:
-        require_game_waiting_or_finished(c)
-        teams = c.execute("SELECT id,name FROM teams ORDER BY id").fetchall()
-        if len(teams) < 1 or len(teams) > MAX_TEAMS: raise HTTPException(409, f"Create 1–{MAX_TEAMS} teams before saving routes.")
-        if len(data.assignments) != len(teams) or {item.team_id for item in data.assignments} != {team["id"] for team in teams}: raise HTTPException(422, "Preview does not match the current team list.")
-        for level in range(4):
-            counts = [sum(item.stations[level] == station for item in data.assignments) for station in STATIONS]
-            if max(counts) - min(counts) > 1: raise HTTPException(422, "Station counts must be balanced at each level.")
-        missing = c.execute("SELECT COUNT(*) FROM teams t WHERE (SELECT COUNT(*) FROM team_levels l WHERE l.team_id=t.id)<>4").fetchone()[0]
-        if missing: raise HTTPException(409, "Configure every team's four route records before randomizing stations; this operation preserves existing codes and notes.")
-        c.execute("BEGIN IMMEDIATE")
-        for item in data.assignments:
-            for level, station in enumerate(item.stations, start=1):
-                row = c.execute("SELECT id FROM team_levels WHERE team_id=? AND level=?", (item.team_id, level)).fetchone()
-                if row: c.execute("UPDATE team_levels SET station_id=?,updated_at=? WHERE id=?", (station, now(), row["id"]))
-        log(c, None, "routes_randomized", "Balanced A/B/C/D station assignments saved; envelope codes and notes preserved.")
-    return {"saved": True}
+    raise HTTPException(410, "Random route mixing is disabled. Every team follows website Stations A, B, C and D in order.")
 
 
 @app.get("/api/admin/events")
@@ -1580,31 +1594,55 @@ def configure_team_level(team_id: int, level: int, data: TeamLevelConfig, reques
     require_admin(request)
     if level not in LEVELS:
         raise HTTPException(400, "Level must be between 1 and 4.")
+    expected_station = "ABCD"[level - 1]
+    if data.station_id != expected_station:
+        raise HTTPException(422, f"Level {level} always uses website Station {expected_station}. Physical hiding locations belong in organizer notes.")
+    if level == 4 and data.envelope_code:
+        raise HTTPException(422, "Station D uses one shared verification code. Configure it once in Shared Station D Code setup, not per team.")
     with connect() as c:
         require_game_waiting_or_finished(c)
         team = c.execute("SELECT id FROM teams WHERE id=?", (team_id,)).fetchone()
         if not team:
             raise HTTPException(404, "Team not found.")
         current = c.execute("SELECT * FROM team_levels WHERE team_id=? AND level=?", (team_id, level)).fetchone()
-        other_station = c.execute("SELECT level FROM team_levels WHERE team_id=? AND station_id=? AND level<>?", (team_id, data.station_id, level)).fetchone()
-        if other_station:
-            raise HTTPException(409, f"Station marker {data.station_id} is already assigned to this team's level {other_station['level']}.")
-
         existing_hash = current["envelope_code_hash"] if current else None
-        supplied_hash = hash_secret_code(data.envelope_code) if data.envelope_code else existing_hash
-        if not supplied_hash:
-            raise HTTPException(400, "Enter a unique envelope verification code for this team and level.")
-        if data.envelope_code:
-            if code_exists(c, data.envelope_code, exclude_level=(team_id, level)):
-                raise HTTPException(409, "This envelope code matches a team login code. Choose a different code.")
-        if current:
+        if level < 4:
+            supplied_hash = hash_secret_code(data.envelope_code) if data.envelope_code else existing_hash
+            if not supplied_hash:
+                raise HTTPException(400, "Enter a unique envelope verification code for this team and level.")
+            if data.envelope_code and code_exists(c, data.envelope_code, exclude_level=(team_id, level)):
+                raise HTTPException(409, "This envelope code matches another team/login/final code. Choose a different code.")
             lookup = code_lookup_hash(data.envelope_code) if data.envelope_code else current["envelope_code_lookup_hash"]
-            c.execute("UPDATE team_levels SET station_id=?,riddle_notes=?,envelope_code_hash=?,envelope_code_lookup_hash=?,updated_at=? WHERE id=?", (data.station_id, data.riddle_notes, supplied_hash, lookup, now(), current["id"]))
         else:
-            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)", (team_id, level, data.station_id, data.riddle_notes, supplied_hash, code_lookup_hash(data.envelope_code), now()))
+            supplied_hash = None
+            lookup = None
+        if current:
+            c.execute("UPDATE team_levels SET station_id=?,riddle_notes=?,envelope_code_hash=?,envelope_code_lookup_hash=?,updated_at=? WHERE id=?",
+                      (expected_station, data.riddle_notes, supplied_hash, lookup, now(), current["id"]))
+        else:
+            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)",
+                      (team_id, level, expected_station, data.riddle_notes, supplied_hash, lookup, now()))
         puzzle_type = LEVELS[level]["puzzle_type"]
-        log(c, team_id, "team_level_configured", f"Configured level {level} ({puzzle_type}) at organizer station {data.station_id}.")
-        return {"message": f"Level {level} saved. Keep the entered envelope code for printing; it cannot be recovered from the database.", "team_id": team_id, "level": level, "station_id": data.station_id, "puzzle_type": puzzle_type}
+        log(c, team_id, "team_level_configured", f"Configured website Station {expected_station} for level {level} ({puzzle_type}); physical location kept in private organizer notes.")
+        msg = (f"Level {level} saved. Keep the entered envelope code for printing; it cannot be recovered from the database." if level < 4
+               else "Level 4 / Station D notes saved. All teams use the shared final verification code configured separately.")
+        return {"message": msg, "team_id": team_id, "level": level, "station_id": expected_station, "puzzle_type": puzzle_type}
+
+
+@app.put("/api/admin/shared-station-d-code")
+def update_shared_station_d_code(data: SharedStationDCodeUpdate, request: Request):
+    require_admin(request)
+    with connect() as c:
+        require_game_waiting_or_finished(c)
+        current_hash = shared_station_d_code_hash(c)
+        if current_hash and verify_secret_code(data.code, current_hash):
+            return {"saved": True, "configured": True, "message": "The shared Station D code is already set to this value."}
+        if code_exists(c, data.code, include_shared=False):
+            raise HTTPException(409, "The shared Station D code must be different from every team login code and every Station A, B or C code.")
+        stored_hash = hash_secret_code(data.code)
+        c.execute("INSERT INTO private_meta(key,value) VALUES('shared_station_d_code_hash',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (stored_hash,))
+        log(c, None, "shared_station_d_code_updated", "The shared Station D verification code was configured or replaced. The code itself is never logged.")
+        return {"saved": True, "configured": True, "message": "Shared Station D verification code saved. Give the same code to print inside the single final envelope."}
 
 
 @app.put("/api/admin/level-settings/{level}")
@@ -1657,15 +1695,18 @@ def start_game(request: Request):
         if len(teams) > MAX_TEAMS:
             raise HTTPException(409, f"This event supports at most {MAX_TEAMS} teams.")
         missing = []
+        if not shared_station_d_code_hash(c):
+            missing.append("Shared Station D verification code is not configured")
         for team in teams:
             rows = c.execute("SELECT level,station_id,riddle_notes,envelope_code_hash FROM team_levels WHERE team_id=? ORDER BY level", (team["id"],)).fetchall()
             by_level = {int(row["level"]): row for row in rows}
             for level in range(1, 5):
                 row = by_level.get(level)
-                if not row or not row["envelope_code_hash"] or not row["riddle_notes"].strip():
-                    missing.append(f"Team {team['id']} Level {level}")
-            if len({row["station_id"] for row in rows}) != len(rows) or (len(rows) == 4 and {row["station_id"] for row in rows} != STATIONS):
-                missing.append(f"Team {team['id']} must use A, B, C and D once each")
+                code_missing = (level < 4 and (not row or not row["envelope_code_hash"]))
+                if not row or code_missing or not row["riddle_notes"].strip():
+                    missing.append(f"Team {team['id']} Station {'ABCD'[level-1]}")
+                elif row["station_id"] != "ABCD"[level-1]:
+                    missing.append(f"Team {team['id']} must use Station {'ABCD'[level-1]} for Level {level}")
         if missing:
             preview = "; ".join(missing[:8])
             suffix = "…" if len(missing) > 8 else ""
@@ -1762,6 +1803,9 @@ def reset_event_setup(data: EventReset, request: Request):
             c.execute("DELETE FROM team_levels")
             c.execute("DELETE FROM teams")
             c.execute("DELETE FROM events")
+            # A full event reset clears event-specific verification settings while
+            # preserving the lookup-key fingerprint needed to authenticate stored hashes.
+            c.execute("DELETE FROM private_meta WHERE key='shared_station_d_code_hash'")
             c.execute("UPDATE game_state SET status='waiting',started_at=NULL,paused_at=NULL,remaining_seconds=0 WHERE id=1")
             for level, spec in LEVELS.items():
                 c.execute("UPDATE level_settings SET puzzle_type=?,duration_minutes=? WHERE level=?", (spec["puzzle_type"], spec["default_minutes"], level))

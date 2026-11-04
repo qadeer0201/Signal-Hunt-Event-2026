@@ -9,23 +9,23 @@ window.SignalHuntData = {
 
   // Display palette; only colours assigned to registered teams appear at participant login.
   teams: [
-    { id: "red", name: "Red", color: "#c93636", icon: "⚑" },
-    { id: "blue", name: "Blue", color: "#233e65", icon: "◈" },
-    { id: "green", name: "Green", color: "#26794b", icon: "❖" },
-    { id: "yellow", name: "Yellow", color: "#e6c83d", icon: "✦" },
-    { id: "orange", name: "Orange", color: "#e87832", icon: "ϟ" },
-    { id: "purple", name: "Purple", color: "#743bb0", icon: "✧" },
-    { id: "cyan", name: "Cyan", color: "#20aeb9", icon: "⬡" },
-    { id: "white", name: "White", color: "#f1f0e7", icon: "◇" },
-    { id: "silver", name: "Silver", color: "#aeb4be", icon: "⌘" },
-    { id: "gold", name: "Gold", color: "#c79b25", icon: "◉" }
+    { id: "black", name: "Black", color: "#171717", icon: "◼" },
+    { id: "red", name: "Red", color: "#b92328", icon: "⚑" },
+    { id: "navy_blue", name: "Navy Blue", color: "#173e61", icon: "◈" },
+    { id: "yellow", name: "Yellow", color: "#f0c52f", icon: "✦" },
+    { id: "orange", name: "Orange", color: "#e96b25", icon: "ϟ" },
+    { id: "green", name: "Green", color: "#188343", icon: "❖" },
+    { id: "purple", name: "Purple", color: "#6230a2", icon: "✧" },
+    { id: "grey", name: "Grey", color: "#929292", icon: "◇" },
+    { id: "brown", name: "Brown", color: "#573321", icon: "⌘" },
+    { id: "peach", name: "Peach", color: "#f09280", icon: "◉" }
   ],
 
   stations: [
-    { level: 1, id: "level-1", name: "Level 1", short: "LEVEL 01", description: "Use the riddle in your physical envelope to discover the next location.", instruction: "Find your team's envelope, then enter the unique verification code printed inside.", icon: "assets/morse-icon.webp", image: "assets/morse-code.webp", explanation: "Decode the signal in your physical clue, solve the riddle, and search for your team's envelope." },
-    { level: 2, id: "level-2", name: "Level 2", short: "LEVEL 02", description: "Your next physical clue leads to another hidden envelope.", instruction: "Use the clue printed in the envelope. Do not rely on the website for physical locations.", icon: "assets/binary-icon.webp", image: "assets/binary-ascii.webp", explanation: "The website records level verification; the physical envelope provides the riddle and destination." },
-    { level: 3, id: "level-3", name: "Level 3", short: "LEVEL 03", description: "Continue the hunt using your next physical riddle.", instruction: "Find the correct envelope and enter its code to verify this level.", icon: "assets/fsk-icon.webp", image: "assets/fsk-signals.webp", explanation: "Read your team's envelope carefully and enter only the envelope verification code on the website." },
-    { level: 4, id: "level-4", name: "Level 4", short: "LEVEL 04", description: "Complete your final physical clue and retrieve the final envelope.", instruction: "After the final envelope is verified, return to Rooms 7 & 8. A physical volunteer confirms finish order.", icon: "assets/signal-hunt-logo.webp", image: null, explanation: "The website records completion only. The physical volunteer confirms the official winner." }
+    { level: 1, id: "level-1", name: "Station A", short: "STATION A · LEVEL 01", description: "Use the riddle in your physical envelope to discover the next location.", instruction: "Find your team's envelope, then enter the unique verification code printed inside.", icon: "assets/morse-icon.webp", image: "assets/morse-code.webp", explanation: "Decode the signal in your physical clue, solve the riddle, and search for your team's envelope." },
+    { level: 2, id: "level-2", name: "Station B", short: "STATION B · LEVEL 02", description: "Your next physical clue leads to another hidden envelope.", instruction: "Use the clue printed in the envelope. Do not rely on the website for physical locations.", icon: "assets/binary-icon.webp", image: "assets/binary-ascii.webp", explanation: "The website records level verification; the physical envelope provides the riddle and destination." },
+    { level: 3, id: "level-3", name: "Station C", short: "STATION C · LEVEL 03", description: "Continue the hunt using your next physical riddle.", instruction: "Find the correct envelope and enter its code to verify this level.", icon: "assets/fsk-icon.webp", image: "assets/fsk-signals.webp", explanation: "Read your team's envelope carefully and enter only the envelope verification code on the website." },
+    { level: 4, id: "level-4", name: "Station D", short: "STATION D · LEVEL 04", description: "Complete your final physical clue and retrieve the final envelope.", instruction: "After the final envelope is verified, return to Rooms 7 & 8. A physical volunteer confirms finish order.", icon: "assets/signal-hunt-logo.webp", image: null, explanation: "The website records completion only. The physical volunteer confirms the official winner." }
   ],
 
   knowledge: [
