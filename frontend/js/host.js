@@ -12,7 +12,7 @@
     formTimes: $("form-level-times"), timesContainer: $("level-times-container"), timesMessage: $("level-times-message"),
     sharedDForm: $("form-shared-station-d-code"), sharedDCode: $("shared-station-d-code"), sharedDStatus: $("shared-station-d-code-status"),
     formRoute: $("form-team-level"), routeTeam: $("route-team"), routeLevel: $("route-level"), routeStation: $("route-station"), routeCodeLabel: $("route-code-label"),
-    routeCode: $("route-code"), routeNotes: $("route-riddle-notes"), routePuzzleNote: $("route-puzzle-note"), routeMessage: $("route-action-message"), routesContainer: $("host-riddles-container"),
+    routeCode: $("route-code"), routeCodeHelp: $("route-code-help"), routeMessage: $("route-action-message"), routesContainer: $("host-riddles-container"),
     modalRearm: $("modal-rearm"), rearmInput: $("rearm-confirm-input"), modalEventReset: $("modal-event-reset"), eventResetInput: $("event-reset-confirm-input"), auditTeam: $("audit-team-filter"), auditKind: $("audit-kind-filter"),
     modalEditTeam: $("modal-edit-team"), editTeamForm: $("form-edit-team"), editTeamName: $("edit-team-name"), editTeamColour: $("edit-team-colour"), editTeamSize: $("edit-team-size"), editTeamFeedback: $("edit-team-feedback"),
     modalGame: $("modal-game-confirm"), gameConfirmTitle: $("game-confirm-title"), gameConfirmDescription: $("game-confirm-description"),
@@ -89,13 +89,13 @@
     for (const team of teams) {
       const byLevel = new Map((team.route || []).map(row => [Number(row.level), row]));
       const missing = [];
-      for (let level = 1; level <= 4; level++) {
+      for (let level = 1; level <= 3; level++) {
         const row = byLevel.get(level);
-        const expected = "ABCD"[level - 1];
-        if (!row || !row.configured || !String(row.riddle_notes || "").trim()) missing.push(`Station ${expected}`);
+        const expected = "ABC"[level - 1];
+        if (!row || !row.configured) missing.push(`Station ${expected} code`);
         else if (String(row.station_id || "").toUpperCase() !== expected) blockers.push(`${team.name}: Level ${level} must use website Station ${expected}.`);
       }
-      if (missing.length) blockers.push(`${team.name}: configure ${missing.join(", ")} with private physical-location/riddle notes and the required verification code setup.`);
+      if (missing.length) blockers.push(`${team.name}: enter the required team-specific verification codes for ${missing.join(", ")}.`);
     }
     return blockers;
   }
@@ -208,7 +208,7 @@
   }
 
   function selectRoute(teamId, level) {
-    if (routeFormDirty && !window.confirm("Discard unsaved route notes/code and switch to another team or level?")) return false;
+    if (routeFormDirty && !window.confirm("Discard the unsaved station code and switch to another team or level?")) return false;
     routeFormDirty = false;
     els.routeTeam.value = String(teamId || "");
     els.routeLevel.value = String(level || 1);
@@ -219,7 +219,7 @@
 
   function handleRouteSelectionChange() {
     const next = { team: els.routeTeam.value, level: String(els.routeLevel.value || "1") };
-    if (routeFormDirty && !window.confirm("Discard unsaved route notes/code and load the selected team/level?")) {
+    if (routeFormDirty && !window.confirm("Discard the unsaved station code and load the selected team/level?")) {
       els.routeTeam.value = lastRouteSelection.team;
       els.routeLevel.value = lastRouteSelection.level;
       return;
@@ -230,28 +230,42 @@
   }
 
   function populateRouteForm(force = false) {
-    if (!els.routeLevel || !els.routeStation || !els.routeNotes || !els.routeCode) return;
-    // The dashboard polls every 5 seconds. Do not replace in-progress notes/codes with older saved values.
+    if (!els.routeLevel || !els.routeStation || !els.routeCode) return;
+    // Polling must not replace a code the organizer is currently entering.
     if (routeFormDirty && !force) return;
     lastRouteSelection = { team: els.routeTeam.value, level: String(els.routeLevel.value || "1") };
     const teamId = Number(els.routeTeam.value), level = Number(els.routeLevel.value || 1);
     const saved = teamId ? currentTeamRoute(teamId, level) : null;
-    if (els.routeSaveStatus) els.routeSaveStatus.textContent = saved?.configured ? "Saved" : "Not saved yet";
     const puzzle = levelLabels[level] || "Puzzle";
     const websiteStation = "ABCD"[level - 1];
-    if (els.routePuzzleNote) els.routePuzzleNote.textContent = `Level ${level} (${puzzle}) is always website Station ${websiteStation}. Record the actual physical hiding place and clue details in the private notes; it does not change the participant sequence.`;
+    const sharedDReady = Boolean(overview?.shared_station_d_code_configured);
+
     els.routeStation.value = websiteStation;
     els.routeStation.disabled = true;
-    els.routeNotes.value = saved?.riddle_notes || "";
     const routeKey = `${teamId}:${level}`;
     els.routeCode.value = level < 4 && recentlySavedRouteKey === routeKey ? recentlySavedRouteCode : "";
     els.routeCode.disabled = level === 4;
     els.routeCode.required = level < 4 && !(saved && saved.configured);
-    els.routeCode.placeholder = level === 4 ? "Use the shared Station D code configured above" : (saved?.configured ? "Leave blank to keep saved code" : "Enter this team's unique code");
-    if (els.routeCodeLabel) els.routeCodeLabel.textContent = level === 4 ? "STATION D CODE (SHARED — CONFIGURE ONCE ABOVE)" : `STATION ${websiteStation} TEAM-SPECIFIC VERIFICATION CODE`;
+    els.routeCode.placeholder = level === 4 ? "Configured once above for every team" : (saved?.configured ? "Leave blank to keep the saved code" : "Enter this team's unique code");
+
+    if (els.routeCodeLabel) els.routeCodeLabel.textContent = level === 4
+      ? "STATION D — SHARED CODE IS SET ABOVE"
+      : `STATION ${websiteStation} TEAM-SPECIFIC VERIFICATION CODE`;
+    if (els.routeCodeHelp) els.routeCodeHelp.textContent = level === 4
+      ? (sharedDReady ? "The shared Station D code is configured. Every team uses this same final code; no separate team code is needed." : "Configure one shared Station D code in the field above. No separate team code is needed here.")
+      : `Level ${level} (${puzzle}) always uses website Station ${websiteStation}. Enter a unique verification code for this team.`;
+    if (els.routeSaveStatus) els.routeSaveStatus.textContent = level === 4
+      ? (sharedDReady ? "Managed by shared Station D code" : "Shared Station D code not configured")
+      : (saved?.configured ? "Saved" : "Not saved yet");
+
+    const saveButton = $("btn-save-team-level");
+    if (saveButton) {
+      saveButton.disabled = level === 4;
+      saveButton.textContent = level === 4 ? "STATION D CODE SET ABOVE" : "SAVE STATION CODE";
+    }
     if (els.routeMessage) els.routeMessage.textContent = level === 4
-      ? "Save this team's physical location and riddle notes here. Do not enter a code; all teams use the shared Station D code configured above."
-      : (saved?.configured ? `Level ${level} is configured. The saved code is not retrievable; leave blank to retain it or enter a replacement code.` : "Set this team's code and private physical hiding-place/riddle notes.");
+      ? "Station D is shared by all teams. Set or update its code once in the shared-code field above."
+      : (saved?.configured ? `Station ${websiteStation} is configured. The saved code cannot be recovered; leave blank to keep it or enter a replacement.` : `Enter this team's unique verification code for Station ${websiteStation}.`);
   }
 
   function renderLevelTimes(levels) {
@@ -271,8 +285,8 @@
         const route = currentTeamRoute(team.id, level);
         const set = Boolean(route?.configured);
         const station = "ABCD"[level - 1];
-        const codeInfo = level === 4 ? (overview?.shared_station_d_code_configured ? "Shared Station D code is configured for every team." : "The shared Station D code still needs to be configured once above.") : "This team has its own verification code for this station.";
-        return `<div class="riddle-item"><div class="riddle-item-info"><strong>STATION ${station} · LEVEL ${level} · ${levelLabels[level]} — ${set ? "CONFIGURED" : "NOT CONFIGURED"}</strong><small>${set ? escapeHtml(route.riddle_notes) : "Enter the actual physical hiding place and private riddle notes."} ${escapeHtml(codeInfo)}</small></div><button type="button" class="btn btn-secondary btn-compact" data-edit-route-team="${Number(team.id)}" data-edit-route-level="${level}">${set ? "EDIT" : "SET UP"}</button></div>`;
+        const codeInfo = level === 4 ? (overview?.shared_station_d_code_configured ? "One shared final code is ready for all teams." : "Configure the shared final code above.") : (set ? "Team-specific verification code saved." : "Team-specific verification code required.");
+        return `<div class="riddle-item"><div class="riddle-item-info"><strong>STATION ${station} · LEVEL ${level} · ${levelLabels[level]} — ${set ? "CONFIGURED" : "NOT CONFIGURED"}</strong><small>${escapeHtml(codeInfo)}</small></div><button type="button" class="btn btn-secondary btn-compact" data-edit-route-team="${Number(team.id)}" data-edit-route-level="${level}">${level === 4 ? "VIEW" : (set ? "EDIT" : "SET UP")}</button></div>`;
       }).join("");
       const colourName = (config?.available_colours || []).find(item => item.id === team.colour)?.name || team.colour;
       return `<div class="station-accordion"><div class="station-accordion-header"><span>${escapeHtml(team.name)} · ${escapeHtml(colourName)}</span><small>${Number(team.route_configured_count || 0)}/4 CONFIGURED</small></div><div class="station-riddles-list">${routeRows}</div></div>`;
@@ -332,7 +346,7 @@
           if (els.teamCreated) els.teamCreated.hidden = true;
           if (els.teamCreatedCode) els.teamCreatedCode.textContent = "";
           if (els.teamCode) els.teamCode.value = "";
-          if (els.routeNotes) els.routeNotes.value = "";
+
           if (els.routeCode) els.routeCode.value = "";
           recentlySavedRouteCode = "";
           recentlySavedRouteKey = "";
@@ -496,12 +510,12 @@
         if (els.teamCreated) els.teamCreated.hidden = true;
         if (els.teamCreatedCode) els.teamCreatedCode.textContent = "";
         if (els.teamCode) els.teamCode.value = "";
-        if (els.routeNotes) els.routeNotes.value = "";
+
         if (els.routeCode) els.routeCode.value = "";
         if (els.sharedDCode) els.sharedDCode.value = "";
         recentlySavedRouteCode = "";
         recentlySavedRouteKey = "";
-        if (els.message) els.message.textContent = "Organizer password cleared. Private route details are hidden.";
+        if (els.message) els.message.textContent = "Organizer password cleared. Organizer controls are hidden.";
       }
     });
   }
@@ -602,20 +616,19 @@
     try { const result = await uploadCsv("/api/admin/teams/import/confirm", pendingTeamCsv); $("team-csv-feedback").textContent = `Imported ${result.imported} teams.`; $("team-csv-confirm").disabled = true; pendingTeamCsv = null; await refresh(); }
     catch (error) { $("team-csv-feedback").textContent = error.message; }
   });
-  const routeHeaders = ["team_name", "team_colour", ...[1,2,3,4].flatMap(level => [`level_${level}_station`, `level_${level}_envelope_code`, `level_${level}_organizer_note`])];
   $("route-csv-preview")?.addEventListener("click", async () => {
     try {
       const file = $("route-csv-file").files[0]; if (!file) throw new Error("Choose a route CSV file first.");
       pendingRouteCsv = file; const data = await uploadCsv("/api/admin/routes/import/preview", file);
-      renderCsvPreview($("route-csv-preview-table"), data.preview, ["team_name", "level", "station", "organizer_note"]);
-      $("route-csv-feedback").textContent = `Preview valid: ${data.preview.length} level records.${data.replaces_existing ? " Confirming replaces saved route records." : ""} Envelope codes are stored as hashes; keep your original CSV private.`;
+      renderCsvPreview($("route-csv-preview-table"), data.preview, ["team_name", "station", "code_type"]);
+      $("route-csv-feedback").textContent = `Preview valid: ${data.preview.length} station records.${data.replaces_existing ? " Confirming replaces saved station codes." : ""} Codes are stored as hashes and cannot be recovered after import; keep your original CSV safely.`;
       $("route-csv-confirm").disabled = false;
     } catch (error) { pendingRouteCsv = null; $("route-csv-feedback").textContent = error.message; $("route-csv-confirm").disabled = true; }
   });
   $("route-csv-confirm")?.addEventListener("click", async () => {
     if (!pendingRouteCsv) return;
     const replace = Boolean(overview?.teams?.some(team => (team.route || []).length));
-    if (!window.confirm(`Import all routes?${replace ? " This replaces every saved route record." : ""} Save the original CSV privately for envelope preparation.`)) return;
+    if (!window.confirm(`Import all station codes?${replace ? " This replaces every saved station code." : ""} Keep your original CSV safely because saved codes cannot be recovered from the website.`)) return;
     try { const result = await uploadCsv("/api/admin/routes/import/confirm", pendingRouteCsv, `?replace_existing=${replace}`); $("route-csv-feedback").textContent = `Imported ${result.imported} route records.`; $("route-csv-confirm").disabled = true; pendingRouteCsv = null; await refresh(); }
     catch (error) { $("route-csv-feedback").textContent = error.message; }
   });
@@ -643,18 +656,18 @@
 
   if (els.routeTeam) els.routeTeam.addEventListener("change", handleRouteSelectionChange);
   if (els.routeLevel) els.routeLevel.addEventListener("change", handleRouteSelectionChange);
-  const markRouteDirty = () => { routeFormDirty = true; if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Unsaved changes"; };
-  if (els.routeNotes) els.routeNotes.addEventListener("input", markRouteDirty);
+  const markRouteDirty = () => { routeFormDirty = true; if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Unsaved code"; };
   if (els.routeCode) els.routeCode.addEventListener("input", markRouteDirty);
   if (els.formRoute) els.formRoute.addEventListener("submit", async event => {
     event.preventDefault();
     if (!els.password.value.trim()) { els.routeMessage.textContent = "Enter the organizer password first."; els.password.focus(); return; }
     const teamId = Number(els.routeTeam.value), level = Number(els.routeLevel.value), stationId = "ABCD"[Number(els.routeLevel.value) - 1];
-    const notes = els.routeNotes.value.trim(), envelopeCode = level < 4 ? els.routeCode.value.trim() : "";
-    if (!teamId || !notes) { els.routeMessage.textContent = "Select a team and enter the actual physical hiding place plus private riddle notes."; return; }
+    const envelopeCode = level < 4 ? els.routeCode.value.trim() : "";
+    if (!teamId) { els.routeMessage.textContent = "Select a team first."; return; }
+    if (level === 4) { els.routeMessage.textContent = "Station D uses the shared code configured once above. No team-specific setup is needed."; return; }
     const saved = currentTeamRoute(teamId, level);
-    if (level < 4 && !envelopeCode && !(saved && saved.configured)) { els.routeMessage.textContent = "Enter this team's unique verification code for Stations A, B or C."; return; }
-    const payload = { station_id: stationId, riddle_notes: notes };
+    if (!envelopeCode && !(saved && saved.configured)) { els.routeMessage.textContent = `Enter this team's unique verification code for Station ${stationId}.`; return; }
+    const payload = { station_id: stationId };
     if (envelopeCode) payload.envelope_code = envelopeCode;
     const button = $("btn-save-team-level"); button.disabled = true;
     if (els.routeSaveStatus) els.routeSaveStatus.textContent = "Saving…";
@@ -667,13 +680,10 @@
         recentlySavedRouteKey = `${teamId}:${level}`;
         els.routeCode.value = envelopeCode;
         els.routeCode.type = "text";
-        els.routeMessage.textContent = `Station ${stationId} setup saved. Copy this team's code into your secure organizer sheet and print it inside the matching envelope. The website stores only a hash.`;
-      } else if (level === 4) {
-        els.routeCode.value = "";
-        els.routeMessage.textContent = "Station D physical-location and riddle notes saved. All teams use the single shared Station D code configured above.";
+        els.routeMessage.textContent = `Station ${stationId} code saved. Keep this code safe and print it inside the matching team's envelope. The website stores only a hash.`;
       } else {
         els.routeCode.value = "";
-        els.routeMessage.textContent = `Station ${stationId} setup saved. The previously saved team-specific code was retained; refer to your secure organizer sheet.`;
+        els.routeMessage.textContent = `The saved Station ${stationId} code was retained. Refer to your original secure code sheet if you need to print it again.`;
       }
       await refresh();
       els.routeTeam.value = String(teamId); els.routeLevel.value = String(level); populateRouteForm();
@@ -704,7 +714,7 @@
     try {
       await request("/api/admin/game/reset", { method: "POST", body: JSON.stringify({ confirm: "RESET_SIGNAL_HUNT", clear_participants: true }) });
       els.modalRearm.hidden = true;
-      alert("Game reset to WAITING. Teams, manually chosen team codes, routes and riddle notes are preserved; completion, timers and eliminations are reset.");
+      alert("Game reset to WAITING. Teams, manually chosen team codes, station setup is preserved; completion, timers and eliminations are reset.");
       await refresh();
     } catch (error) { alert(error.message); }
   });

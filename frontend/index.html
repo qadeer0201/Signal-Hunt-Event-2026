@@ -12,11 +12,11 @@
   <link rel="stylesheet" href="styles/pages/login.css">
   <link rel="stylesheet" href="styles/pages/home.css">
   <link rel="stylesheet" href="styles/pages/team-profile.css">
-  <link rel="stylesheet" href="styles/pages/mission.css?v=final-ui-2">
-  <link rel="stylesheet" href="styles/pages/knowledge.css?v=final-ui-2">
+  <link rel="stylesheet" href="styles/pages/mission.css?v=mission-badges-20261104">
+  <link rel="stylesheet" href="styles/pages/knowledge.css?v=knowledge-art-20261104">
   <link rel="stylesheet" href="styles/pages/rules.css">
   <link rel="stylesheet" href="styles/pages/security.css">
-  <link rel="stylesheet" href="styles/pages/game.css">
+  <link rel="stylesheet" href="styles/pages/game.css?v=keyboard-safe-code-20261104">
   <link rel="stylesheet" href="styles/pages/results.css">
 </head>
 <body>
@@ -155,10 +155,10 @@
           </div>
         </div>
         <div class="station-grid" aria-label="Four hunt levels">
-          <article class="station-card paper-card"><div class="station-top"><span>STATION A · LEVEL 01</span><strong class="station-name">MORSE CODE</strong></div><p>Decode the signal word, solve the physical riddle, and find your team's envelope.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>STATION B · LEVEL 02</span><strong class="station-name">BINARY</strong></div><p>Read the encoded word, solve the next riddle, and verify the envelope code online.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>STATION C · LEVEL 03</span><strong class="station-name">FSK</strong></div><p>Interpret the changing signal and follow the riddle to your next physical envelope.</p></article>
-          <article class="station-card paper-card"><div class="station-top"><span>STATION D · LEVEL 04</span><strong class="station-name">COMBINED</strong></div><p>Complete the final hunt level. Bring the final envelope back to Rooms 7 &amp; 8.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span class="station-id-badge"><span>STATION A</span><strong>LEVEL 01</strong></span><strong class="station-name">MORSE CODE</strong></div><p>Decode the signal word, solve the physical riddle, and find your team's envelope.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span class="station-id-badge"><span>STATION B</span><strong>LEVEL 02</strong></span><strong class="station-name">BINARY</strong></div><p>Read the encoded word, solve the next riddle, and verify the envelope code online.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span class="station-id-badge"><span>STATION C</span><strong>LEVEL 03</strong></span><strong class="station-name">FSK</strong></div><p>Interpret the changing signal and follow the riddle to your next physical envelope.</p></article>
+          <article class="station-card paper-card"><div class="station-top"><span class="station-id-badge"><span>STATION D</span><strong>LEVEL 04</strong></span><strong class="station-name">COMBINED</strong></div><p>Complete the final hunt level. Bring the final envelope back to Rooms 7 &amp; 8.</p></article>
         </div>
         <button type="button" class="btn btn-secondary btn-wide" data-page="home">← BACK TO HOME</button>
       </section>
@@ -168,9 +168,9 @@
         <div class="section-heading"><div><p class="section-kicker">SH-03 / REFERENCE ARCHIVE</p><h2 id="knowledge-title">KNOWLEDGE</h2></div><span class="section-id">SH-03</span></div>
         <div id="knowledge-list-view">
           <div class="knowledge-cards">
-            <button class="knowledge-card" type="button" data-topic="morse"><span class="knowledge-thumb"><img src="assets/morse-icon.webp" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>MORSE CODE</strong><small>Dots and dashes conceal the message. Decode the rhythm to reveal the hidden truth.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
-            <button class="knowledge-card" type="button" data-topic="binary"><span class="knowledge-thumb"><img src="assets/binary-icon.webp" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>BINARY ASCII</strong><small>Only 0s and 1s hold the key. Read the digital trail to uncover what lies beneath.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
-            <button class="knowledge-card" type="button" data-topic="fsk"><span class="knowledge-thumb"><img src="assets/fsk-icon.webp" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>FSK SIGNALS</strong><small>Frequencies shift, and secrets travel unseen. Decode the changing signals to uncover the message.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
+            <button class="knowledge-card" type="button" data-topic="morse"><span class="knowledge-thumb"><img src="assets/knowledge-morse.png" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>MORSE CODE</strong><small>Dots and dashes conceal the message. Decode the rhythm to reveal the hidden truth.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
+            <button class="knowledge-card" type="button" data-topic="binary"><span class="knowledge-thumb"><img src="assets/knowledge-binary.png" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>BINARY ASCII</strong><small>Only 0s and 1s hold the key. Read the digital trail to uncover what lies beneath.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
+            <button class="knowledge-card" type="button" data-topic="fsk"><span class="knowledge-thumb"><img src="assets/knowledge-fsk.png" alt="" loading="lazy"></span><span class="knowledge-copy"><strong>FSK SIGNALS</strong><small>Frequencies shift, and secrets travel unseen. Decode the changing signals to uncover the message.</small><span class="view-reference">View Reference <b>›</b></span></span></button>
           </div>
           <button type="button" class="btn btn-secondary btn-wide" data-page="home" style="margin-top:14px;">← BACK TO HOME</button>
         </div>
@@ -342,7 +342,7 @@
   <script src="js/auth.js?v=qa-cookie-session-1"></script>
   <script src="js/profile.js"></script>
   <script src="js/pages/knowledge.js"></script>
-  <script src="js/pages/game-flow.js?v=station-sequence-shared-d-20261104"></script>
+  <script src="js/pages/game-flow.js?v=keyboard-safe-code-20261104"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

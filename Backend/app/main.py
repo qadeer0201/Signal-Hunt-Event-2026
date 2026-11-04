@@ -1,7 +1,6 @@
 """Signal Hunt: server-authoritative physical treasure hunt backend.
 
-The browser never receives team access hashes, envelope-code hashes, private riddle notes,
-or physical route assignments. Organizer configuration is protected by ADMIN_PASSWORD.
+The browser never receives team access hashes, envelope-code hashes, or shared verification secrets. Organizer configuration is protected by ADMIN_PASSWORD.
 """
 from __future__ import annotations
 
@@ -407,7 +406,6 @@ def init_db() -> None:
             team_id INTEGER NOT NULL,
             level INTEGER NOT NULL CHECK(level BETWEEN 1 AND 4),
             station_id TEXT NOT NULL CHECK(station_id IN ('A','B','C','D')),
-            riddle_notes TEXT NOT NULL DEFAULT '',
             envelope_code_hash TEXT UNIQUE,
             envelope_code_lookup_hash TEXT UNIQUE,
             elapsed_seconds INTEGER NOT NULL DEFAULT 0,
@@ -450,7 +448,7 @@ def init_db() -> None:
             if old_colour in colour_migrations:
                 c.execute("UPDATE teams SET colour=? WHERE id=?", (colour_migrations[old_colour], row["id"]))
         # Website station labels are fixed by level: Level 1=A, 2=B, 3=C, 4=D.
-        # Actual envelope locations remain in organizer-only riddle/location notes.
+        # Physical envelope placement is managed by event staff outside the website.
         for level, station in enumerate("ABCD", start=1):
             c.execute("UPDATE team_levels SET station_id=? WHERE level=?", (station, level))
         if "code_lookup_hash" not in team_cols:
@@ -819,7 +817,6 @@ class Violation(BaseModel):
 
 class TeamLevelConfig(BaseModel):
     station_id: str = Field(min_length=1, max_length=1)
-    riddle_notes: str = Field(min_length=1, max_length=4000)
     envelope_code: Optional[str] = Field(default=None, min_length=8, max_length=32)
 
     @field_validator("station_id")
@@ -828,14 +825,6 @@ class TeamLevelConfig(BaseModel):
         value = value.strip().upper()
         if value not in STATIONS:
             raise ValueError("Station marker must be A, B, C or D")
-        return value
-
-    @field_validator("riddle_notes")
-    @classmethod
-    def validate_riddle_notes(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Enter organizer notes for the physical envelope riddle")
         return value
 
     @field_validator("envelope_code")
@@ -874,8 +863,41 @@ class EventReset(BaseModel):
     confirm: str
 
 
-TEAM_CSV_HEADERS = ["team_name", "team_colour", "member_count", "team_access_code"]
-ROUTE_CSV_HEADERS = ["team_name", "team_colour"] + [f"level_{level}_{field}" for level in range(1, 5) for field in ("station", "envelope_code", "organizer_note")]
+# Keep templates short and readable. The password is the same team access code
+# already used by participant login; this does not change authentication.
+TEAM_CSV_HEADERS = ["team_name", "team_colour", "member_count", "password"]
+TEAM_CSV_LEGACY_HEADERS = {
+    "team_name": "team_name",
+    "team_colour": "team_colour",
+    "member_count": "member_count",
+    "team_access_code": "password",
+}
+
+# The website route is fixed: Station A, B, C and D. Station D's one shared
+# verification code is configured separately in the organizer dashboard.
+ROUTE_CSV_HEADERS = [
+    "team_name", "team_colour",
+    "station_a_code", "station_b_code", "station_c_code",
+]
+
+# Accept the original route template for existing organizers. Station markers are
+# checked against A/B/C/D; legacy note columns are ignored and are not re-saved.
+ROUTE_CSV_LEGACY_HEADERS = {
+    "team_name": "team_name",
+    "team_colour": "team_colour",
+    "level_1_station": "legacy_station_a",
+    "level_1_envelope_code": "station_a_code",
+    "level_1_organizer_note": None,
+    "level_2_station": "legacy_station_b",
+    "level_2_envelope_code": "station_b_code",
+    "level_2_organizer_note": None,
+    "level_3_station": "legacy_station_c",
+    "level_3_envelope_code": "station_c_code",
+    "level_3_organizer_note": None,
+    "level_4_station": "legacy_station_d",
+    "level_4_envelope_code": "legacy_station_d_code",
+    "level_4_organizer_note": None,
+}
 
 
 def spreadsheet_safe(value: str) -> str:
@@ -892,7 +914,7 @@ class CsvRows(list):
         self.first_data_line = first_data_line
 
 
-def parse_csv_upload(content: bytes, expected: list[str]) -> CsvRows:
+def parse_csv_upload(content: bytes, expected: list[str], legacy_header_map: Optional[dict[str, str]] = None) -> CsvRows:
     if len(content) > 1_000_000:
         raise HTTPException(413, "CSV file exceeds the 1 MB limit.")
     try:
@@ -905,13 +927,23 @@ def parse_csv_upload(content: bytes, expected: list[str]) -> CsvRows:
         reader = csv.DictReader(io.StringIO("".join(lines), newline=""), strict=True)
         headers = [header.strip() for header in (reader.fieldnames or [])]
         reader.fieldnames = headers
-        if headers != expected:
+        if headers == expected:
+            field_map = {header: header for header in expected}
+        elif legacy_header_map and headers == list(legacy_header_map):
+            # Accept the previous downloadable template and normalize it to the
+            # current short column names so existing organizer CSVs still work.
+            field_map = legacy_header_map
+        else:
             raise HTTPException(422, f"CSV headers must be exactly: {', '.join(expected)}.")
         rows = CsvRows(first_data_line=skipped_lines + 2)
         for line, row in enumerate(reader, start=rows.first_data_line):
             if None in row or any(value is None for value in row.values()):
                 raise HTTPException(422, f"CSV row {line}: malformed column count.")
-            rows.append({key: value.strip() for key, value in row.items()})
+            normalized = {}
+            for source, destination in field_map.items():
+                if destination:
+                    normalized[destination] = (row.get(source) or "").strip()
+            rows.append(normalized)
         if not rows:
             raise HTTPException(422, "CSV contains no data rows.")
         return rows
@@ -1252,7 +1284,7 @@ def submit_envelope(data: EnvelopeSubmission, request: Request):
             raise HTTPException(403, "Your time limit for this level has expired. Contact the organizer.")
         level = int(progress["current_level"])
         row = c.execute("SELECT * FROM team_levels WHERE team_id=? AND level=?", (team_id, level)).fetchone()
-        if not row or not row["riddle_notes"].strip():
+        if not row:
             raise HTTPException(409, "The organizer has not configured this team's current level yet.")
         if level == 4:
             expected_hash = shared_station_d_code_hash(c)
@@ -1341,9 +1373,10 @@ def team_overview(c: DatabaseConnection, team: DatabaseRow, state: dict) -> dict
     levels = current_level_station_map(c, team_id)
     p_count = c.execute("SELECT COUNT(*) FROM participants WHERE team_id=?", (team_id,)).fetchone()[0]
     shared_d_configured = bool(shared_station_d_code_hash(c))
-    configured = sum(1 for level in range(1, 5)
-                     if levels.get(level) and levels[level].get("riddle_notes")
-                     and ((level == 4 and shared_d_configured) or (level < 4 and levels[level].get("envelope_code_hash"))))
+    configured = sum(
+        1 for level in range(1, 4)
+        if levels.get(level) and levels[level].get("envelope_code_hash")
+    ) + int(shared_d_configured)
     return {
         "id": team_id,
         "name": team["name"],
@@ -1363,15 +1396,14 @@ def team_overview(c: DatabaseConnection, team: DatabaseRow, state: dict) -> dict
         "route": [
             {
                 "level": level,
-                "station_id": levels[level]["station_id"],
-                "riddle_notes": levels[level]["riddle_notes"],
-                "configured": bool(levels[level]["riddle_notes"] and (shared_d_configured if level == 4 else levels[level]["envelope_code_hash"])),
+                "station_id": "ABCD"[level - 1],
+                "configured": bool(shared_d_configured if level == 4 else (levels.get(level) and levels[level].get("envelope_code_hash"))),
                 "uses_shared_code": level == 4,
-                "completed": bool(levels[level]["completed_at"]),
-                "updated_at": levels[level]["updated_at"],
+                "completed": bool(levels.get(level) and levels[level].get("completed_at")),
+                "updated_at": levels[level]["updated_at"] if levels.get(level) else None,
                 "puzzle_type": LEVELS[level]["puzzle_type"],
             }
-            for level in sorted(levels)
+            for level in range(1, 5)
         ],
     }
 
@@ -1401,26 +1433,22 @@ def csv_template(kind: str, request: Request):
     require_admin(request)
     if kind == "teams":
         headers = TEAM_CSV_HEADERS
-        sample = ["Example Team", "red", "4", "ReplaceWithPrivateCode123"]
-        comment = "# Replace or remove the example. Keep access codes private.\n"
     elif kind == "routes":
         headers = ROUTE_CSV_HEADERS
-        sample = ["Example Team", "black"] + [value for level in range(1,5) for value in (("ABCD"[level-1]), (f"ExampleLevel{level}Code123" if level < 4 else ""), "Example private physical location and organizer note")]
-        comment = "# Replace or remove the example. Website stations are fixed: Level 1=A, 2=B, 3=C, 4=D. Leave the Level 4 envelope_code blank; configure the one shared Station D code separately in the organizer dashboard.\n"
     else:
         raise HTTPException(404, "Unknown CSV template.")
     output = io.StringIO(newline="")
     writer = csv.writer(output)
+    # A clean header-only sheet is easier to fill in and avoids placeholder data.
     writer.writerow(headers)
-    writer.writerow(sample)
-    text = "\ufeff" + comment + output.getvalue()
+    text = "\ufeff" + output.getvalue()
     return Response(text, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename=signal-hunt-{kind}-template.csv"})
 
 
 @app.post("/api/admin/teams/import/preview")
 async def preview_team_import(request: Request):
     require_admin(request)
-    rows = normalize_team_csv_rows(parse_csv_upload(await uploaded_csv(request), TEAM_CSV_HEADERS))
+    rows = normalize_team_csv_rows(parse_csv_upload(await uploaded_csv(request), TEAM_CSV_HEADERS, TEAM_CSV_LEGACY_HEADERS))
     with connect() as c:
         existing = c.execute("SELECT name,colour,code_lookup_hash FROM teams").fetchall()
         names = {row["name"].casefold() for row in existing}
@@ -1433,7 +1461,7 @@ async def preview_team_import(request: Request):
         for line, row in enumerate(rows, start=rows.first_data_line):
             name = " ".join(row["team_name"].split())
             colour = row["team_colour"].lower()
-            code = code_normalize(row["team_access_code"])
+            code = code_normalize(row["password"])
             try: size = int(row["member_count"])
             except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 1 to 5.")
             if len(name) < 2 or len(name) > 60: raise HTTPException(422, f"CSV row {line}: team name must be 2–60 characters.")
@@ -1452,7 +1480,7 @@ async def preview_team_import(request: Request):
 @app.post("/api/admin/teams/import/confirm")
 async def confirm_team_import(request: Request):
     require_admin(request)
-    rows = normalize_team_csv_rows(parse_csv_upload(await uploaded_csv(request), TEAM_CSV_HEADERS))
+    rows = normalize_team_csv_rows(parse_csv_upload(await uploaded_csv(request), TEAM_CSV_HEADERS, TEAM_CSV_LEGACY_HEADERS))
     # Revalidate inside the same transaction as writes to prevent partial or stale imports.
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -1462,7 +1490,7 @@ async def confirm_team_import(request: Request):
         names, colours, codes = set(), set(), set()
         prepared = []
         for line, row in enumerate(rows, start=rows.first_data_line):
-            name = " ".join(row["team_name"].split()); colour = row["team_colour"].lower(); code = code_normalize(row["team_access_code"])
+            name = " ".join(row["team_name"].split()); colour = row["team_colour"].lower(); code = code_normalize(row["password"])
             try: size = int(row["member_count"])
             except ValueError: raise HTTPException(422, f"CSV row {line}: member_count must be an integer from 1 to 5.")
             if len(name) < 2 or len(name) > 60 or colour not in {item["id"] for item in TEAM_PALETTE} or size not in range(1,6) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code): raise HTTPException(422, f"CSV row {line}: invalid team record.")
@@ -1475,68 +1503,103 @@ async def confirm_team_import(request: Request):
     return {"imported": len(rows)}
 
 
-def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> list[tuple[int, int, str, str, str]]:
+def validate_route_matrix(rows: list[dict[str, str]], c: DatabaseConnection) -> list[tuple[int, int, str, str]]:
     teams = {row["name"].casefold(): row for row in c.execute("SELECT id,name,colour FROM teams")}
     if len(teams) < 1 or len(rows) != len(teams):
-        raise HTTPException(422, "Route CSV must contain exactly one row for every registered team (at least one team is required).")
-    prepared, seen_teams, seen_codes = [], set(), set()
+        raise HTTPException(422, "Station CSV must contain exactly one row for every registered team.")
+
+    prepared: list[tuple[int, int, str, str]] = []
+    seen_teams, seen_codes = set(), set()
     for line, row in enumerate(rows, start=rows.first_data_line):
-        name = " ".join(row["team_name"].split()); key = name.casefold()
+        name = " ".join(row["team_name"].split())
+        key = name.casefold()
         team = teams.get(key)
-        if not team: raise HTTPException(422, f"CSV row {line}: unknown team name.")
-        if key in seen_teams: raise HTTPException(422, f"CSV row {line}: duplicate team route row.")
-        if row["team_colour"].lower() != team["colour"]: raise HTTPException(422, f"CSV row {line}: team colour does not match {team['name']}.")
+        if not team:
+            raise HTTPException(422, f"CSV row {line}: unknown team name.")
+        if key in seen_teams:
+            raise HTTPException(422, f"CSV row {line}: duplicate team row.")
+        if row["team_colour"].strip().lower() != team["colour"]:
+            raise HTTPException(422, f"CSV row {line}: team colour does not match {team['name']}.")
         seen_teams.add(key)
-        for level in range(1, 5):
-            expected_station = "ABCD"[level - 1]
-            station = row[f"level_{level}_station"].strip().upper()
-            code = code_normalize(row.get(f"level_{level}_envelope_code", ""))
-            notes = row[f"level_{level}_organizer_note"].strip()
-            if station != expected_station:
-                raise HTTPException(422, f"CSV row {line}: Level {level} must use fixed website Station {expected_station}.")
-            if not notes or len(notes) > 4000:
-                raise HTTPException(422, f"CSV row {line}: level {level} organizer note is required (max 4000 characters).")
-            if level == 4:
-                if code:
-                    raise HTTPException(422, f"CSV row {line}: leave level_4_envelope_code blank. Configure the shared Station D code once in the organizer dashboard.")
-                prepared.append((team["id"], level, expected_station, "", notes))
-                continue
+
+        # Old templates included station marker columns. If present, they must
+        # match the same fixed A → B → C → D progression used by the website.
+        for level, station in enumerate("ABCD", start=1):
+            marker = row.get(f"legacy_station_{station.lower()}", "").strip().upper()
+            if marker and marker != station:
+                raise HTTPException(422, f"CSV row {line}: Level {level} must use website Station {station}.")
+        if code_normalize(row.get("legacy_station_d_code", "")):
+            raise HTTPException(422, f"CSV row {line}: Station D uses one shared code configured once in the organizer dashboard.")
+
+        for level, station, field in (
+            (1, "A", "station_a_code"),
+            (2, "B", "station_b_code"),
+            (3, "C", "station_c_code"),
+        ):
+            code = code_normalize(row.get(field, ""))
             if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{7,31}", code):
-                raise HTTPException(422, f"CSV row {line}: level {level} envelope code must be 8–32 allowed characters.")
+                raise HTTPException(422, f"CSV row {line}: Station {station} code must be 8–32 letters, numbers, hyphens or underscores.")
             lookup = code_lookup_hash(code)
-            current = c.execute("SELECT envelope_code_hash FROM team_levels WHERE team_id=? AND level=?", (team["id"], level)).fetchone()
+            current = c.execute(
+                "SELECT envelope_code_hash FROM team_levels WHERE team_id=? AND level=?",
+                (team["id"], level),
+            ).fetchone()
             replacing_same = bool(current and verify_secret_code(code, current["envelope_code_hash"]))
             if lookup in seen_codes or (code_exists(c, code, exclude_level=(team["id"], level)) and not replacing_same):
-                raise HTTPException(409, f"CSV row {line}: level {level} envelope code conflicts with another code.")
+                raise HTTPException(409, f"CSV row {line}: Station {station} code conflicts with another code.")
             seen_codes.add(lookup)
-            prepared.append((team["id"], level, expected_station, code, notes))
+            prepared.append((team["id"], level, station, code))
+
+        # A per-team D row is only a progress record. The verification code is
+        # shared globally and is never included in the team CSV.
+        prepared.append((team["id"], 4, "D", ""))
+
     return prepared
 
 
 @app.post("/api/admin/routes/import/preview")
 async def preview_routes(request: Request):
     require_admin(request)
-    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS, {"level_4_envelope_code"})
+    parsed = parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS, ROUTE_CSV_LEGACY_HEADERS)
+    rows = validate_csv_rows(parsed, ROUTE_CSV_HEADERS)
     with connect() as c:
         prepared = validate_route_matrix(rows, c)
-        return {"preview": [{"team_name": c.execute("SELECT name FROM teams WHERE id=?", (team_id,)).fetchone()[0], "level": level, "station": station, "organizer_note": notes} for team_id, level, station, code, notes in prepared], "replaces_existing": bool(c.execute("SELECT COUNT(*) FROM team_levels").fetchone()[0])}
+        team_names = {int(row["id"]): row["name"] for row in c.execute("SELECT id,name FROM teams")}
+        return {
+            "preview": [
+                {
+                    "team_name": team_names[team_id],
+                    "level": level,
+                    "station": station,
+                    "code_type": "shared" if level == 4 else "team-specific",
+                    "code_required_in_csv": level < 4,
+                }
+                for team_id, level, station, _code in prepared
+            ],
+            "replaces_existing": bool(c.execute("SELECT COUNT(*) FROM team_levels").fetchone()[0]),
+        }
 
 
 @app.post("/api/admin/routes/import/confirm")
 async def confirm_routes(request: Request, replace_existing: bool = Query(default=False)):
     require_admin(request)
-    rows = validate_csv_rows(parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS), ROUTE_CSV_HEADERS, {"level_4_envelope_code"})
+    parsed = parse_csv_upload(await uploaded_csv(request), ROUTE_CSV_HEADERS, ROUTE_CSV_LEGACY_HEADERS)
+    rows = validate_csv_rows(parsed, ROUTE_CSV_HEADERS)
     with connect() as c:
         require_game_waiting_or_finished(c)
         c.execute("BEGIN IMMEDIATE")
         prepared = validate_route_matrix(rows, c)
         existing = c.execute("SELECT COUNT(*) FROM team_levels").fetchone()[0]
-        if existing and not replace_existing: raise HTTPException(409, "Saved routes exist. Explicitly confirm replacement to continue.")
+        if existing and not replace_existing:
+            raise HTTPException(409, "Saved station codes exist. Explicitly confirm replacement to continue.")
         if existing:
             c.execute("DELETE FROM team_levels")
-        for team_id, level, station, code, notes in prepared:
-            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)", (team_id, level, station, notes, hash_secret_code(code) if code else None, code_lookup_hash(code) if code else None, now()))
-        log(c, None, "routes_csv_imported", f"Imported {len(prepared)} route records; replace={bool(existing)}.")
+        for team_id, level, station, code in prepared:
+            c.execute(
+                "INSERT INTO team_levels(team_id,level,station_id,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?)",
+                (team_id, level, station, hash_secret_code(code) if code else None, code_lookup_hash(code) if code else None, now()),
+            )
+        log(c, None, "routes_csv_imported", f"Imported {len(prepared)} fixed station records; replace={bool(existing)}.")
     return {"imported": len(prepared)}
 
 
@@ -1545,15 +1608,18 @@ def export_routes(request: Request):
     require_admin(request)
     with connect() as c:
         teams = c.execute("SELECT id,name,colour FROM teams ORDER BY id").fetchall()
-        output = io.StringIO(newline=""); writer = csv.writer(output); writer.writerow(ROUTE_CSV_HEADERS)
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(ROUTE_CSV_HEADERS)
         for team in teams:
-            levels = {int(row["level"]): row for row in c.execute("SELECT * FROM team_levels WHERE team_id=?", (team["id"],)).fetchall()}
-            values = [spreadsheet_safe(team["name"]), team["colour"]]
-            for level in range(1,5):
-                row = levels.get(level)
-                values.extend(["ABCD"[level-1], "" if level == 4 else "", spreadsheet_safe(row["riddle_notes"])] if row else ["ABCD"[level-1], "", ""])
-            writer.writerow(values)
-    return Response(output.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=signal-hunt-route-matrix.csv"})
+            # Codes are one-way hashed and cannot be recovered for export.
+            # Organizers should keep their original code sheet securely.
+            writer.writerow([spreadsheet_safe(team["name"]), team["colour"], "", "", ""])
+    return Response(
+        output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=signal-hunt-station-codes.csv"},
+    )
 
 
 @app.post("/api/admin/routes/random/preview")
@@ -1596,7 +1662,7 @@ def configure_team_level(team_id: int, level: int, data: TeamLevelConfig, reques
         raise HTTPException(400, "Level must be between 1 and 4.")
     expected_station = "ABCD"[level - 1]
     if data.station_id != expected_station:
-        raise HTTPException(422, f"Level {level} always uses website Station {expected_station}. Physical hiding locations belong in organizer notes.")
+        raise HTTPException(422, f"Level {level} always uses website Station {expected_station}.")
     if level == 4 and data.envelope_code:
         raise HTTPException(422, "Station D uses one shared verification code. Configure it once in Shared Station D Code setup, not per team.")
     with connect() as c:
@@ -1617,15 +1683,15 @@ def configure_team_level(team_id: int, level: int, data: TeamLevelConfig, reques
             supplied_hash = None
             lookup = None
         if current:
-            c.execute("UPDATE team_levels SET station_id=?,riddle_notes=?,envelope_code_hash=?,envelope_code_lookup_hash=?,updated_at=? WHERE id=?",
-                      (expected_station, data.riddle_notes, supplied_hash, lookup, now(), current["id"]))
+            c.execute("UPDATE team_levels SET station_id=?,envelope_code_hash=?,envelope_code_lookup_hash=?,updated_at=? WHERE id=?",
+                      (expected_station, supplied_hash, lookup, now(), current["id"]))
         else:
-            c.execute("INSERT INTO team_levels(team_id,level,station_id,riddle_notes,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?,?)",
-                      (team_id, level, expected_station, data.riddle_notes, supplied_hash, lookup, now()))
+            c.execute("INSERT INTO team_levels(team_id,level,station_id,envelope_code_hash,envelope_code_lookup_hash,updated_at) VALUES(?,?,?,?,?,?)",
+                      (team_id, level, expected_station, supplied_hash, lookup, now()))
         puzzle_type = LEVELS[level]["puzzle_type"]
-        log(c, team_id, "team_level_configured", f"Configured website Station {expected_station} for level {level} ({puzzle_type}); physical location kept in private organizer notes.")
-        msg = (f"Level {level} saved. Keep the entered envelope code for printing; it cannot be recovered from the database." if level < 4
-               else "Level 4 / Station D notes saved. All teams use the shared final verification code configured separately.")
+        log(c, team_id, "team_level_configured", f"Configured website Station {expected_station} for level {level} ({puzzle_type}).")
+        msg = (f"Station {expected_station} saved. Keep the entered verification code for printing; it cannot be recovered from the database." if level < 4
+               else "Station D uses the shared final verification code configured once in the organizer dashboard.")
         return {"message": msg, "team_id": team_id, "level": level, "station_id": expected_station, "puzzle_type": puzzle_type}
 
 
@@ -1698,20 +1764,26 @@ def start_game(request: Request):
         if not shared_station_d_code_hash(c):
             missing.append("Shared Station D verification code is not configured")
         for team in teams:
-            rows = c.execute("SELECT level,station_id,riddle_notes,envelope_code_hash FROM team_levels WHERE team_id=? ORDER BY level", (team["id"],)).fetchall()
+            rows = c.execute("SELECT level,station_id,envelope_code_hash FROM team_levels WHERE team_id=? ORDER BY level", (team["id"],)).fetchall()
             by_level = {int(row["level"]): row for row in rows}
-            for level in range(1, 5):
+            for level, station in enumerate("ABC", start=1):
                 row = by_level.get(level)
-                code_missing = (level < 4 and (not row or not row["envelope_code_hash"]))
-                if not row or code_missing or not row["riddle_notes"].strip():
-                    missing.append(f"Team {team['id']} Station {'ABCD'[level-1]}")
-                elif row["station_id"] != "ABCD"[level-1]:
-                    missing.append(f"Team {team['id']} must use Station {'ABCD'[level-1]} for Level {level}")
+                if not row or not row["envelope_code_hash"]:
+                    missing.append(f"Team {team['id']} Station {station} code")
+                elif row["station_id"] != station:
+                    missing.append(f"Team {team['id']} must use Station {station} for Level {level}")
         if missing:
             preview = "; ".join(missing[:8])
             suffix = "…" if len(missing) > 8 else ""
             raise HTTPException(409, "Finish route and envelope setup before starting: " + preview + suffix)
         stamp = now()
+        # Create the per-team Level 4 progress records automatically. Station D's
+        # verification code itself is shared and configured once for the event.
+        for team in teams:
+            c.execute(
+                "INSERT INTO team_levels(team_id,level,station_id,updated_at) VALUES(?,4,'D',?) ON CONFLICT(team_id,level) DO UPDATE SET station_id='D',updated_at=excluded.updated_at",
+                (team["id"], stamp),
+            )
         c.execute("UPDATE team_levels SET elapsed_seconds=0,started_at=NULL,completed_at=NULL,updated_at=?", (stamp,))
         c.execute("UPDATE teams SET eliminated=0,eliminated_reason=''")
         c.execute("UPDATE game_state SET status='active',started_at=?,paused_at=NULL WHERE id=1", (stamp,))
@@ -1767,7 +1839,7 @@ def reset_game(data: GameReset, request: Request):
         c.execute("UPDATE teams SET eliminated=0,eliminated_reason=''")
         if data.clear_participants:
             c.execute("DELETE FROM participants")
-        log(c, None, "game_reset", "Progress, timers and elimination states reset. Teams, codes, routes and manual riddle notes preserved.")
+        log(c, None, "game_reset", "Progress, timers and elimination states reset. Teams, codes and station setup preserved.")
         return public_state(c)
 
 

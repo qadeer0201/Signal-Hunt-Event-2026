@@ -3,8 +3,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const path = require("node:path");
 
-const source = fs.readFileSync("Frontend/js/pages/game-flow.js", "utf8");
+const source = fs.readFileSync(path.join(__dirname, "frontend/js/pages/game-flow.js"), "utf8");
 
 function setup(gameStatus) {
   const listeners = new Map();

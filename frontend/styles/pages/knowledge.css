@@ -2,10 +2,10 @@
 .archive-heading { margin: 0 0 9px; padding: 10px 12px; border: 1px solid #464d31; border-radius: 7px; color: var(--lime); background: #10130c; font: 800 .72rem var(--mono); letter-spacing: .08em; }
 .archive-heading span { color: #ccc4aa; letter-spacing: .02em; }
 .knowledge-cards { display: flex; flex-direction: column; gap: 9px; }
-.knowledge-card { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 94px; padding: 10px; border: 1px solid #d1c19b; border-radius: 9px; background: var(--cream); color: var(--ink); text-align: left; cursor: pointer; }
+.knowledge-card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 108px; padding: 12px; border: 1px solid #d1c19b; border-radius: 9px; background: var(--cream); color: var(--ink); text-align: left; cursor: pointer; }
 .knowledge-card:hover, .knowledge-card:focus-visible { border-color: #8eaa22; background: #f9efce; }
-.knowledge-thumb { display: grid; place-items: center; width: 72px; height: 72px; flex: 0 0 72px; overflow: hidden; border: 1px solid #454a32; border-radius: 7px; background: #0d100a; }
-.knowledge-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.knowledge-thumb { display: grid; place-items: center; width: 84px; height: 84px; flex: 0 0 84px; overflow: hidden; border: 1px solid #454a32; border-radius: 7px; background: #0d100a; }
+.knowledge-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: center center; margin: auto; }
 .knowledge-copy { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 4px; }
 .knowledge-copy strong { color: #201e14; font: 900 .83rem var(--display); letter-spacing: .03em; }
 .knowledge-copy small { color: #4f4837; font-size: .72rem; line-height: 1.45; }
@@ -16,11 +16,11 @@
 .detail-heading h3 { margin: 0; color: var(--text); font: 900 1.1rem var(--display); letter-spacing: .06em; }
 .detail-heading .section-kicker { margin-bottom: 3px; }
 .knowledge-explanation { margin: 0; padding: 12px 14px; border: 1px solid #d1c19b; border-radius: 8px; background: var(--cream); color: #393426; font-size: .8rem; line-height: 1.5; }
-.reference-frame { display: flex; align-items: center; justify-content: center; min-height: 200px; padding: 7px; border: 1px solid #d1c19b; border-radius: 10px; background: var(--cream); overflow: hidden; }
-.reference-frame > img { width: 100%; max-height: calc(100dvh - 310px); object-fit: contain; object-position: top center; border-radius: 4px; }
+.reference-frame { display: flex; align-items: center; justify-content: center; min-height: 240px; text-align: center; padding: 7px; border: 1px solid #d1c19b; border-radius: 10px; background: var(--cream); overflow: hidden; }
+.reference-frame > img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100dvh - 310px); object-fit: contain; object-position: center center; margin: 0 auto; border-radius: 4px; }
 .reference-frame .image-placeholder { width: 100%; min-height: 240px; background: #11140c; }
 .reference-footnote { margin: 0; color: #c2baa1; font: 600 .62rem var(--mono); text-align: center; }
-@media (max-width: 420px) { .knowledge-card { min-height: 90px; padding: 8px; gap: 9px; } .knowledge-thumb { width: 58px; height: 58px; flex-basis: 58px; } .knowledge-copy strong { font-size: .78rem; } .knowledge-copy small { font-size: .68rem; } .reference-frame > img { max-height: calc(100dvh - 290px); } }
+@media (max-width: 420px) { .knowledge-card { min-height: 100px; padding: 9px; gap: 10px; } .knowledge-thumb { width: 76px; height: 76px; flex-basis: 76px; } .knowledge-copy strong { font-size: .78rem; } .knowledge-copy small { font-size: .68rem; } .reference-frame > img { max-height: calc(100dvh - 290px); } }
 @media (min-width: 760px) { .knowledge-cards { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: stretch; } .knowledge-card { min-height: 120px; } .knowledge-thumb { width: 86px; height: 86px; flex-basis: 86px; } .knowledge-detail-view { max-width: 760px; margin-inline: auto; width: 100%; } .reference-frame > img { max-height: 72vh; } }
 
 /* Use the mobile viewport for the topic list/reference area, without fixed card heights. */
@@ -54,3 +54,9 @@
 .reference-bar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
 #knowledge-detail-title { margin: 4px 0 0; text-align: center; }
 #knowledge-detail-description { text-align: center; }
+
+/* Center supplied reference artwork consistently on mobile and desktop. */
+.knowledge-detail-view { align-items: stretch; }
+.reference-frame { width: 100%; }
+.reference-frame > img { flex: 0 1 auto; object-position: center; }
+.knowledge-thumb { align-self: center; }

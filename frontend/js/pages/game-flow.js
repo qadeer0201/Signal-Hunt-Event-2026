@@ -18,6 +18,7 @@ window.GameFlow = {
     const submitForm = document.getElementById("station-code-form");
     if (submitForm) submitForm.addEventListener("submit", e => { e.preventDefault(); void this.submitCode(); });
     const codeInput = document.getElementById("station-code-input");
+    this.setupCodeInputViewport();
     codeInput?.addEventListener("input", () => {
       const message = document.getElementById("station-code-message");
       if (message) { message.hidden = true; message.textContent = ""; }
@@ -45,6 +46,54 @@ window.GameFlow = {
     document.addEventListener("fullscreenchange", () => this.handleFullscreenChange());
     this.startPolling();
     this.displayInterval = window.setInterval(() => this.updateTimerDisplay(), 1000);
+  },
+
+  setupCodeInputViewport() {
+    const input = document.getElementById("station-code-input");
+    if (!input || input.dataset.viewportReady === "true") return;
+    input.dataset.viewportReady = "true";
+
+    // Ask mobile browsers for a normal text keyboard and prevent iOS zoom-on-focus.
+    input.setAttribute("inputmode", "text");
+    input.setAttribute("enterkeyhint", "done");
+    input.setAttribute("autocapitalize", "characters");
+    input.setAttribute("spellcheck", "false");
+
+    const keepVisible = () => {
+      if (document.activeElement !== input) return;
+      document.body.classList.add("code-keyboard-open");
+      window.requestAnimationFrame(() => {
+        if (document.activeElement !== input) return;
+        const viewport = window.visualViewport;
+        const top = viewport ? viewport.offsetTop : 0;
+        const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+        const rect = input.getBoundingClientRect();
+        const safeGap = 18;
+        if (rect.bottom > bottom - safeGap) {
+          window.scrollBy({ top: rect.bottom - (bottom - safeGap), left: 0, behavior: "auto" });
+        } else if (rect.top < top + safeGap) {
+          window.scrollBy({ top: rect.top - (top + safeGap), left: 0, behavior: "auto" });
+        }
+      });
+    };
+
+    input.addEventListener("focus", () => {
+      document.body.classList.add("code-keyboard-open");
+      // The keyboard may animate in after focus; the viewport listeners below
+      // perform the final adjustment when its visible height changes.
+      window.setTimeout(keepVisible, 160);
+      window.setTimeout(keepVisible, 360);
+    });
+    input.addEventListener("blur", () => {
+      window.setTimeout(() => {
+        if (document.activeElement !== input) document.body.classList.remove("code-keyboard-open");
+      }, 80);
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", keepVisible, { passive: true });
+      window.visualViewport.addEventListener("scroll", keepVisible, { passive: true });
+    }
+    window.addEventListener("resize", keepVisible, { passive: true });
   },
 
   enableFullscreenRequirement() {

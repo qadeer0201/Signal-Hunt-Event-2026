@@ -56,3 +56,8 @@ img { display: block; max-width: 100%; }
   body::before { background-position: center 42%; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; } }
+
+/* Keyboard focus can shrink the visual viewport; let the code page scroll freely. */
+body.code-keyboard-open { min-height: 100%; }
+body.code-keyboard-open .app-shell { min-height: 0; }
+body.code-keyboard-open .app-main { flex: 0 0 auto; }

@@ -16,8 +16,10 @@ from pathlib import Path
 import qa_suite
 
 ROOT = Path(__file__).resolve().parent
-TEAM_HEADERS = ["team_name", "team_colour", "member_count", "team_access_code"]
-ROUTE_HEADERS = ["team_name", "team_colour"] + [f"level_{n}_{f}" for n in range(1, 5) for f in ("station", "envelope_code", "organizer_note")]
+TEAM_HEADERS = ["team_name", "team_colour", "member_count", "password"]
+LEGACY_TEAM_HEADERS = ["team_name", "team_colour", "member_count", "team_access_code"]
+ROUTE_HEADERS = ["team_name", "team_colour", "station_a_code", "station_b_code", "station_c_code"]
+LEGACY_ROUTE_HEADERS = ["team_name", "team_colour"] + [f"level_{n}_{f}" for n in range(1, 5) for f in ("station", "envelope_code", "organizer_note")]
 COLOURS = qa_suite.COLOURS
 
 
@@ -64,21 +66,29 @@ def route_rows(teams):
     codes = {}
     for index, (name, colour, _size, _team_code) in enumerate(teams):
         values = [name, colour]
-        for level, station in enumerate("ABCD", start=1):
-            code = qa_suite.new_code("E") if level < 4 else ""
-            if level < 4:
-                codes[(index + 1, level)] = code
-            note = f"QA note, team {index+1}, level {level}"
-            if index == 0 and level == 1:
-                note = '=HYPERLINK("https://invalid.example")\ncontinued note'
-            values.extend([station, code, note])
+        for level in range(1, 4):
+            code = qa_suite.new_code("E")
+            codes[(index + 1, level)] = code
+            values.append(code)
         rows.append(values)
     return rows, codes
 
 
+def to_legacy_route_rows(rows):
+    legacy = []
+    for row in rows:
+        values = [row[0], row[1]]
+        for level, station in enumerate("ABCD", start=1):
+            code = row[1 + level] if level < 4 else ""
+            values.extend([station, code, "LEGACY NOTE MUST BE IGNORED"])
+        legacy.append(values)
+    return legacy
+
+
 def test_team_csv(server):
     status, template = server.call("GET", "/api/admin/csv-template/teams", admin=True)
-    assert status == 200 and "# Replace or remove" in template and "team_access_code" in template
+    template_rows = list(csv.reader(io.StringIO(template.lstrip("\ufeff"))))
+    assert status == 200 and template_rows == [TEAM_HEADERS]
     teams = team_rows(4)
     valid = csv_text(TEAM_HEADERS, teams)
     status, preview = form_upload(server, "/api/admin/teams/import/preview", valid)
@@ -87,10 +97,16 @@ def test_team_csv(server):
     assert status == 200 and result["imported"] == 4
     assert len(server.call("GET", "/api/admin/overview", admin=True)[1]["teams"]) == 4
 
+    # The simpler password heading is new; previously downloaded CSVs remain accepted.
+    legacy_team = ("Legacy Team", "peach", "2", qa_suite.new_code())
+    status, legacy_result = form_upload(server, "/api/admin/teams/import/confirm", csv_text(LEGACY_TEAM_HEADERS, [legacy_team]))
+    assert status == 200 and legacy_result["imported"] == 1
+    teams.append(legacy_team)
+
     cases = [
         (b"wrong,headers\nX,Y\n", "header"),
         (b"", "empty"),
-        (b"team_name,team_colour,member_count,team_access_code\n\"unterminated,red,3,Abcdefgh\n", "quote"),
+        (b"team_name,team_colour,member_count,password\n\"unterminated,red,3,Abcdefgh\n", "quote"),
         (csv_text(TEAM_HEADERS, [("Bad", "not-a-colour", "3", "Abcdefgh123")]), "colour"),
         (csv_text(TEAM_HEADERS, [("Bad", "red", "6", "Abcdefgh123")]), "member"),
         (csv_text(TEAM_HEADERS, [("QA Team 1", "purple", "3", "Othercode123")]), "existing-name"),
@@ -103,7 +119,7 @@ def test_team_csv(server):
     bad_last = csv_text(TEAM_HEADERS, [("QA New", "purple", "3", qa_suite.new_code()), ("Bad Row", "invalid", "3", qa_suite.new_code())], "Replace or remove example")
     status, error = form_upload(server, "/api/admin/teams/import/confirm", bad_last)
     assert status == 422 and "row 4" in error["detail"].lower(), error
-    assert len(server.call("GET", "/api/admin/overview", admin=True)[1]["teams"]) == 4, "invalid import must not partially insert"
+    assert len(server.call("GET", "/api/admin/overview", admin=True)[1]["teams"]) == 5, "invalid import must not partially insert"
     status, _ = form_upload(server, "/api/admin/teams/import/preview", b"\xff\xfe")
     assert status == 422
     status, _ = form_upload(server, "/api/admin/teams/import/preview", b"x" * 1_000_001)
@@ -114,45 +130,57 @@ def test_team_csv(server):
 
 def test_routes_and_participant(server, teams, database):
     status, template = server.call("GET", "/api/admin/csv-template/routes", admin=True)
-    assert status == 200 and "Website stations are fixed" in template and "shared Station D code" in template and len(next(csv.reader(io.StringIO(template.lstrip("\ufeff").split("\n", 1)[1])))) == 14
+    template_rows = list(csv.reader(io.StringIO(template.lstrip("\ufeff"))))
+    assert status == 200 and template_rows == [ROUTE_HEADERS] and len(ROUTE_HEADERS) == 5
+    assert not any("note" in header.lower() for header in template_rows[0])
     rows, codes = route_rows(teams)
     valid = csv_text(ROUTE_HEADERS, rows)
     status, preview = form_upload(server, "/api/admin/routes/import/preview", valid)
-    assert status == 200 and len(preview["preview"]) == 16
+    assert status == 200 and len(preview["preview"]) == len(teams) * 4
 
-    bad_station = [list(row) for row in rows]; bad_station[0][2] = "CANTEEN"
-    bad_duplicate_code = [list(row) for row in rows]; bad_duplicate_code[0][6] = bad_duplicate_code[0][3]
+    # Previously downloaded route sheets remain importable for compatibility.
+    # Legacy note cells are ignored; only A/B/C verification codes are retained.
+    legacy_rows = to_legacy_route_rows(rows)
+    status, legacy_preview = form_upload(server, "/api/admin/routes/import/preview", csv_text(LEGACY_ROUTE_HEADERS, legacy_rows))
+    assert status == 200 and len(legacy_preview["preview"]) == len(teams) * 4
+    assert "LEGACY NOTE MUST BE IGNORED" not in json.dumps(legacy_preview)
+    host_markup = (ROOT / "frontend" / "host.html").read_text(encoding="utf-8")
+    host_logic = (ROOT / "frontend" / "js" / "host.js").read_text(encoding="utf-8")
+    assert "route-riddle-notes" not in host_markup and "organizer_note" not in host_markup
+    assert "riddle_notes" not in host_logic and "organizer_note" not in host_logic
+    bad_station = [list(row) for row in legacy_rows]; bad_station[0][2] = "CANTEEN"
+    bad_duplicate_code = [list(row) for row in rows]; bad_duplicate_code[0][3] = bad_duplicate_code[0][2]
     bad_unknown_team = [list(row) for row in rows]; bad_unknown_team[0][0] = "Unknown"
     bad_missing = [list(row) for row in rows]; bad_missing[0][4] = ""
-    for fixture in (bad_station, bad_duplicate_code, bad_unknown_team, bad_missing):
-        status, _ = form_upload(server, "/api/admin/routes/import/preview", csv_text(ROUTE_HEADERS, fixture))
+    for fixture, headers in ((bad_station, LEGACY_ROUTE_HEADERS), (bad_duplicate_code, ROUTE_HEADERS), (bad_unknown_team, ROUTE_HEADERS), (bad_missing, ROUTE_HEADERS)):
+        status, _ = form_upload(server, "/api/admin/routes/import/preview", csv_text(headers, fixture))
         assert status in (409, 422), status
 
     status, result = form_upload(server, "/api/admin/routes/import/confirm?replace_existing=false", valid)
-    assert status == 200 and result["imported"] == 16
+    assert status == 200 and result["imported"] == len(teams) * 4
     status, current = form_upload(server, "/api/admin/routes/import/confirm?replace_existing=false", valid)
     assert status == 409, current
     status, result = form_upload(server, "/api/admin/routes/import/confirm?replace_existing=true", valid)
-    assert status == 200 and result["imported"] == 16
+    assert status == 200 and result["imported"] == len(teams) * 4
     shared_final_code = qa_suite.new_code("F")
     status, shared_result = server.call("PUT", "/api/admin/shared-station-d-code", {"code": shared_final_code}, admin=True)
     assert status == 200 and shared_result["configured"] is True
-    for team_id in range(1, 5):
+    for team_id in range(1, len(teams) + 1):
         codes[(team_id, 4)] = shared_final_code
 
-    # Exercise spreadsheet-formula escaping on names and notes in the exported file.
+    # Exercise spreadsheet-formula escaping on team names in the exported file.
     with sqlite3.connect(database) as c:
         c.execute("UPDATE teams SET name=? WHERE id=1", ('=HYPERLINK("https://invalid.example")',))
 
     status, exported = server.call("GET", "/api/admin/routes/export", admin=True)
     assert status == 200
     exported_rows = list(csv.DictReader(io.StringIO(exported)))
-    assert len(exported_rows) == 4
-    assert all(not row[f"level_{level}_envelope_code"] for row in exported_rows for level in range(1, 5))
+    assert len(exported_rows) == len(teams)
+    assert all(not row[f"station_{station}_code"] for row in exported_rows for station in "abc")
     assert "pbkdf2_sha256" not in exported and all(code not in exported for code in codes.values())
     assert exported_rows[0]["team_name"].startswith("'")
-    assert exported_rows[0]["level_1_organizer_note"].startswith("'")
-    assert "continued note" in exported_rows[0]["level_1_organizer_note"]
+    assert list(exported_rows[0].keys()) == ROUTE_HEADERS
+    assert not any("note" in column for column in exported_rows[0])
 
     status, _ = server.call("POST", "/api/admin/game/start", admin=True)
     assert status == 200
@@ -168,7 +196,7 @@ def test_routes_and_participant(server, teams, database):
         assert status == 200 and submitted.get("correct") is True, (level, status, submitted)
     status, private = server.call("GET", "/api/team/current", headers={"X-Team-Code": team_code, "X-Device-ID": device})
     assert status == 200 and "station_id" not in json.dumps(private) and "organizer_notes" not in json.dumps(private)
-    print("route CSV: valid preview/import/replacement, validation, safe export, participant verification and route confidentiality PASS")
+    print("station CSV: minimal headers, legacy import, validation, safe export, participant verification and shared Station D PASS")
 
 
 def test_fixed_routes_and_shared_final_code(count: int):
@@ -185,7 +213,7 @@ def test_fixed_routes_and_shared_final_code(count: int):
                 team_rows_created.append((team_id, payload["code"], colour))
                 team_level_codes[team_id] = {}
                 for level, station in enumerate("ABCD", start=1):
-                    setup = {"station_id": station, "riddle_notes": f"private location/note {index}-{level}"}
+                    setup = {"station_id": station}
                     if level < 4:
                         setup["envelope_code"] = qa_suite.new_code("E")
                         team_level_codes[team_id][level] = setup["envelope_code"]

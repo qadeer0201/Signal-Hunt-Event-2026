@@ -9,7 +9,7 @@ for name in ("render.yaml",):
     assert isinstance(value, dict) and value.get("services"), f"invalid YAML: {name}"
     print(f"YAML PASS: {name}")
 
-for relative in ("Frontend/index.html", "Frontend/host.html"):
+for relative in ("frontend/index.html", "frontend/host.html"):
     page = root / relative
     html = page.read_text(encoding="utf-8")
     ids = re.findall(r'\bid="([^"]+)', html)
