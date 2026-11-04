@@ -34,7 +34,7 @@ window.SignalHuntData = {
       title: "MORSE CODE",
       description: "Dots and dashes conceal the message. Decode the rhythm to reveal the hidden truth.",
       icon: "assets/morse-icon.webp",
-      image: "assets/knowledge-morse.png",
+      image: "assets/morse-code.webp",
       explanation: "Morse Code represents letters, numbers and symbols using short and long signals. Decode one pattern at a time and pay attention to spacing."
     },
     {
@@ -42,7 +42,7 @@ window.SignalHuntData = {
       title: "BINARY ASCII",
       description: "Only 0s and 1s hold the key. Read the digital trail to uncover what lies beneath.",
       icon: "assets/binary-icon.webp",
-      image: "assets/knowledge-binary.png",
+      image: "assets/binary-ascii.webp",
       explanation: "Standard 8-bit ASCII maps each character to eight binary digits. Split the message into groups of eight and preserve leading zeroes."
     },
     {
@@ -50,7 +50,7 @@ window.SignalHuntData = {
       title: "FSK SIGNALS",
       description: "Frequencies shift, and secrets travel unseen. Decode the changing signals to uncover the message.",
       icon: "assets/fsk-icon.webp",
-      image: "assets/knowledge-fsk.png",
+      image: "assets/fsk-signals.webp",
       explanation: "Frequency Shift Keying uses different frequencies to represent binary states. Observe the waveform pattern and compare low and high frequency sections."
     }
   ],
